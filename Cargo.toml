@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 [workspace]
-members = ["crates/studio-domain", "crates/studio-engine", "crates/studio-app", "crates/studio-app/ui", "xtask"]
+members = ["crates/studio-domain", "crates/studio-ipc", "crates/studio-engine", "crates/studio-app", "crates/studio-app/ui", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 studio-domain = { path = "crates/studio-domain" }
+studio-ipc = { path = "crates/studio-ipc" }
 studio-ui = { path = "crates/studio-app/ui" }
 
 serde = { version = "1", features = ["derive"] }

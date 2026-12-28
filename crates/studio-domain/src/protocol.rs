@@ -13,6 +13,11 @@
 //! app/engine pair fails with [`ProtocolError::IncompatibleVersion`] instead
 //! of a confusing parse error.
 //!
+//! Commands go through the standard input of the engine. All events, also the
+//! small ones, go through the shared memory of the `studio-ipc` crate, which
+//! is a byte stream for this module. An engine from before version 91 does not
+//! use that memory, and its output is an I/O error.
+//!
 //! Three engine processes speak it: a job worker, the preview process and
 //! the inspect process, which serves the [`crate::analysis`] commands.
 
@@ -68,7 +73,7 @@ pub use frame::{
 pub use lists::{read_command_lists, write_command};
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 90;
+pub const PROTOCOL_VERSION: u32 = 91;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;

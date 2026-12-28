@@ -164,7 +164,7 @@ fn ci(fast: bool) -> Result<(), String> {
     if fast {
         // Test each workspace crate with its own feature set so `xtask` (`i-slint-compiler`)
         // and `studio-app` (`slint`) do not invalidate `studio-engine`'s prebuilt `splot-*` artifacts.
-        for pkg in ["studio-domain", "studio-engine", "studio-app"] {
+        for pkg in ["studio-domain", "studio-ipc", "studio-engine", "studio-app"] {
             run::cargo(&["test", "--locked", "-p", pkg, "--lib", "--bins"])?;
         }
         // Exercise both workers against the same filmstrip cache and check

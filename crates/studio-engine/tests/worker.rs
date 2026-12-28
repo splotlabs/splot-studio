@@ -11,6 +11,8 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Clip, TestResult, leftovers, settings, spec};
@@ -24,6 +26,7 @@ use studio_domain::protocol::{
 };
 use studio_domain::settings::OutputKind;
 use studio_engine::worker::CANCEL_GRACE;
+use studio_ipc::{Memory, Receiver};
 
 const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 
@@ -41,8 +44,9 @@ fn run(args: &[&str], stdin: &[u8]) -> Result<Output, Box<dyn Error>> {
     Ok(child.wait_with_output()?)
 }
 
+/// Runs a worker and replaces its bells by the messages in the memory.
 fn worker(stdin: &[u8]) -> Result<Output, Box<dyn Error>> {
-    run(&["worker"], stdin)
+    worker_with(true, stdin)
 }
 
 fn frame(request_id: u64, command: Command) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -90,7 +94,7 @@ fn raw_frame(body: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 /// Decodes all of stdout as frames. Fails if any byte is not part of a frame,
-/// which is how "stdout carries only protocol frames" is asserted.
+/// which is how "the output carries only protocol frames" is asserted.
 fn events(output: &Output) -> Result<Vec<Envelope<Event>>, Box<dyn Error>> {
     let mut reader = output.stdout.as_slice();
     let mut events = Vec::new();
@@ -110,7 +114,7 @@ fn stderr(output: &Output) -> String {
 struct Live {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: Receiver<ChildStdout>,
     answer_temps: bool,
 }
 
@@ -120,14 +124,16 @@ impl Live {
     }
 
     fn spawn_mode(mode: &str) -> Result<Self, Box<dyn Error>> {
-        let mut child = Process::new(BIN)
+        let memory = Memory::create()?;
+        let mut child = memory
+            .share_with(&mut Process::new(BIN))
             .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stdout = memory.receiver(child.stdout.take().ok_or("no stdout")?);
         Ok(Self {
             child,
             stdin,
@@ -466,6 +472,22 @@ fn replies_follow_request_order() -> TestResult {
     assert_eq!(output.status.code(), Some(0));
     let ids: Vec<u64> = events(&output)?.iter().map(|e| e.request_id).collect();
     assert_eq!(ids, [1, 2]);
+    Ok(())
+}
+
+/// There is no second way for the replies, so these modes do not start.
+#[test]
+fn a_mode_without_shared_memory_is_an_error() -> TestResult {
+    for mode in ["worker", "preview", "inspect"] {
+        let output = run(&[mode], &hello_frame(1)?)?;
+        assert_eq!(output.status.code(), Some(1), "{mode}");
+        assert_eq!(output.stdout, Vec::<u8>::new(), "{mode}");
+        assert!(
+            stderr(&output).contains("Only Splot Studio can start this mode"),
+            "{mode}: {}",
+            stderr(&output)
+        );
+    }
     Ok(())
 }
 
@@ -1118,7 +1140,7 @@ fn a_killed_worker_publishes_nothing_and_leaves_its_temporary_file() -> TestResu
 /// reply and the terminal event arrive.
 #[test]
 fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
-    const HELLOS: u64 = 3000;
+    const REPLIES: u64 = 6000;
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("in.y4m");
     Clip::new(16, 8, "420", 4).write(&src)?;
@@ -1134,20 +1156,27 @@ fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
     // The job writes once its temporary file is answered.
     live.read_until(|e| matches!(e, Event::Working { .. }))?;
     let mut stdin = live.stdin.take().ok_or("no stdin")?;
-    // Far more replies than the pipe holds; written from another thread
+    // More replies than the shared memory holds; written from another thread
     // because the worker stops reading once its reply backlog is full.
+    let sent = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&sent);
     let flood = std::thread::spawn(move || -> std::io::Result<ChildStdin> {
-        for id in 0..HELLOS {
-            let client = BuildIdentity {
-                name: "flood".into(),
-                version: "0".into(),
-            };
+        for id in 0..REPLIES {
             let mut bytes = Vec::new();
             let _ = write_message(
                 &mut bytes,
-                &Envelope::new(100 + id, Command::Hello { client }),
+                &Envelope::new(
+                    100 + id,
+                    Command::DescribeOptions {
+                        schema: OPTIONS_SCHEMA_VERSION,
+                        // The page with the most text, about 8 KB.
+                        first: 5,
+                        count: MAX_OPTIONS_PAGE_ITEMS,
+                    },
+                ),
             );
             stdin.write_all(&bytes)?;
+            counter.store(id + 1, Ordering::Relaxed);
         }
         Ok(stdin)
     });
@@ -1159,22 +1188,30 @@ fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The memory, the backlog and the input pipe are full when this stops.
+    let mut before = 0;
+    while before != sent.load(Ordering::Relaxed) || before == 0 {
+        before = sent.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(before < REPLIES, "the worker did not wait for its reader");
     let mut stdout = Vec::new();
     let reader = std::thread::spawn(move || live.stdout.read_to_end(&mut stdout).map(|_| stdout));
     let stdin = flood.join().map_err(|_| "flood panicked")??;
     drop(stdin);
     let bytes = reader.join().map_err(|_| "reader panicked")??;
+    assert!(bytes.len() > studio_ipc::CAPACITY, "{}", bytes.len());
     assert_eq!(live.child.wait()?.code(), Some(0));
     let mut events = Vec::new();
     let mut slice = bytes.as_slice();
     while let Some(event) = read_message::<Event>(&mut slice)? {
         events.push(event);
     }
-    let hellos = events
+    let replies = events
         .iter()
-        .filter(|e| matches!(e.body, Event::Hello { .. }))
+        .filter(|e| matches!(e.body, Event::OptionsDescribed { .. }))
         .count();
-    assert_eq!(hellos as u64, HELLOS);
+    assert_eq!(replies as u64, REPLIES);
     let ends: Vec<_> = events.iter().filter(|e| terminal(&e.body)).collect();
     assert!(
         matches!(
@@ -1433,8 +1470,9 @@ fn a_cancel_racing_completion_has_one_outcome() -> TestResult {
 /// A worker with `SPLOT_STUDIO_SYSTEM_FFMPEG` removed (or set, as Cargo
 /// sets it for tests).
 fn worker_with(opt_in: bool, stdin: &[u8]) -> Result<Output, Box<dyn Error>> {
+    let memory = Memory::create()?;
     let mut command = Process::new(BIN);
-    command.arg("worker");
+    memory.share_with(&mut command).arg("worker");
     if !opt_in {
         command.env_remove(studio_engine::media::SYSTEM_OPT_IN);
     }
@@ -1443,8 +1481,14 @@ fn worker_with(opt_in: bool, stdin: &[u8]) -> Result<Output, Box<dyn Error>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // The engine may exit before it reads everything; see `run`.
     let _ = child.stdin.take().map(|mut pipe| pipe.write_all(stdin));
-    Ok(child.wait_with_output()?)
+    let mut output = child.wait_with_output()?;
+    let bells = std::mem::take(&mut output.stdout);
+    memory
+        .receiver(bells.as_slice())
+        .read_to_end(&mut output.stdout)?;
+    Ok(output)
 }
 
 /// A small MP4 made by the `ffmpeg` on `PATH`.

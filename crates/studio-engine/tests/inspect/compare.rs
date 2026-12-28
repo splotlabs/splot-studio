@@ -29,7 +29,7 @@ use studio_domain::protocol::{Command, ErrorCode, Event, read_event};
 use studio_domain::settings::OutputKind;
 
 use super::common::{run_job, spec};
-use super::{Child, ChildStdin, ChildStdout, Clip, Inspect, TestResult};
+use super::{Child, ChildStdin, ChildStdout, Clip, Inspect, Receiver, TestResult};
 
 /// Encodes `clip` and returns the job and what it recorded.
 pub(super) fn encoded(
@@ -436,7 +436,7 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
 }
 
 fn read_until_the_input_closes(
-    stdout: &mut ChildStdout,
+    stdout: &mut Receiver<ChildStdout>,
     stdin: ChildStdin,
     sender: &Sender<Result<(), io::Error>>,
     request_id: u64,

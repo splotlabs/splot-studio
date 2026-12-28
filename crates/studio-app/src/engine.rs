@@ -35,6 +35,7 @@ use studio_domain::protocol::{
     read_event, write_command,
 };
 use studio_domain::settings::OutputKind;
+use studio_ipc::Memory;
 
 use crate::analysis::BlockList;
 
@@ -537,7 +538,9 @@ impl Worker {
     ) -> Result<Self, SpawnError> {
         use studio_domain::analysis::{FILMSTRIP_DIR_VAR, INSPECT_DATA_DIR_VAR};
 
+        let memory = Memory::create()?;
         let mut command = Process::new(engine);
+        memory.share_with(&mut command);
         command.env_remove(INSPECT_DATA_DIR_VAR);
         command.env_remove(FILMSTRIP_DIR_VAR);
         if matches!(role, Role::Inspect | Role::Preview)
@@ -586,6 +589,7 @@ impl Worker {
             kill_and_reap(&child);
             return Err(io::Error::other("no pipes to the engine").into());
         };
+        let output = memory.receiver(stdout);
         let (reaped_tx, reaped) = mpsc::channel::<()>();
         let reader_child = Arc::clone(&child);
         let exit = Arc::new(AtomicBool::new(false));
@@ -594,7 +598,7 @@ impl Worker {
         let reader = thread::Builder::new()
             .name("engine-events".to_owned())
             .spawn(move || {
-                read_worker(stdout, &reader_child, &reader_exit, deliver);
+                read_worker(output, &reader_child, &reader_exit, deliver);
                 drop(reaped_tx);
                 drop(active);
             });
@@ -686,7 +690,7 @@ impl Drop for Worker {
 }
 
 fn read_worker(
-    mut stdout: ChildStdout,
+    mut output: studio_ipc::Receiver<ChildStdout>,
     child: &Mutex<Child>,
     clean_exit: &AtomicBool,
     mut deliver: impl FnMut(Delivery),
@@ -695,7 +699,7 @@ fn read_worker(
     let pairs = PairSlot::default();
     let thumbnails = ThumbnailSlot::default();
     let error = loop {
-        match read_event(&mut stdout) {
+        match read_event(&mut output) {
             Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
             Ok(Some((envelope, Some(bytes)))) => {
                 let (header, played_thumbnail) = match envelope.body {
@@ -742,7 +746,7 @@ fn read_worker(
             Err(e) => break Some(e),
         }
     };
-    drop(stdout);
+    drop(output);
     let exit = if error.is_some() {
         // A peer that breaks the protocol is not trusted to stop.
         kill_and_reap(child)

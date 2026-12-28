@@ -25,6 +25,7 @@ use studio_domain::protocol::{Command, Envelope, ErrorCode, Event, read_event, w
 use studio_domain::settings::OutputKind;
 use studio_engine::live::INTERVAL;
 use studio_engine::picture::{self, Frame};
+use studio_ipc::{Memory, Receiver};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
@@ -43,19 +44,21 @@ const SMALL: PictureBox = PictureBox {
 struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: Receiver<ChildStdout>,
 }
 
 impl Worker {
     fn spawn() -> Fallible<Self> {
-        let mut child = Process::new(BIN)
+        let memory = Memory::create()?;
+        let mut child = memory
+            .share_with(&mut Process::new(BIN))
             .arg("worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stdout = memory.receiver(child.stdout.take().ok_or("no stdout")?);
         Ok(Self {
             child,
             stdin,
@@ -362,17 +365,15 @@ fn an_invalid_live_box_is_reported_and_the_job_runs() -> TestResult {
 }
 
 /// A peer that does not read while the job runs, after it answered the
-/// temporary file, gets the terminal event once it reads; the job never
-/// waited for it, and pictures did not pile up (only the newest one is
-/// kept).
+/// temporary file, gets the terminal event once it reads, and the job never
+/// waited for it.
 #[test]
-fn a_reader_that_stalls_gets_the_newest_picture_and_the_end() -> TestResult {
+fn a_reader_that_stalls_gets_a_picture_and_the_end() -> TestResult {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("in.y4m");
     Clip::new(64, 48, "420", 60).write(&src)?;
     let dst = dir.path().join("out.ivf");
     let mut worker = Worker::spawn()?;
-    // 40x30 pictures: the pipe holds a few of them, then the writer blocks.
     worker.send(
         1,
         Command::Start {

@@ -6,7 +6,7 @@
 mod task_metric;
 
 use std::fmt::Write as _;
-use std::io::{self, Write};
+use std::io::{self, StdinLock, Stdout, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -17,6 +17,7 @@ use studio_domain::options::OptionRequest;
 use studio_domain::protocol::Event;
 use studio_engine::cli::{self, Cli};
 use studio_engine::{inspect, job, preview, worker};
+use studio_ipc::Sender;
 
 /// Exit status for a runtime failure; 2 is a usage error.
 const FAILURE: u8 = 1;
@@ -33,18 +34,9 @@ fn main() -> ExitCode {
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Cli::Help) => print(&cli::help_text()),
         Ok(Cli::Version) => print(&cli::version_text()),
-        Ok(Cli::Worker) => match worker::run(&mut io::stdin().lock(), io::stdout()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error, FAILURE),
-        },
-        Ok(Cli::Preview) => match preview::run(&mut io::stdin().lock(), io::stdout()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error, FAILURE),
-        },
-        Ok(Cli::Inspect) => match inspect::run(&mut io::stdin().lock(), io::stdout()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error, FAILURE),
-        },
+        Ok(Cli::Worker) => serve(worker::run),
+        Ok(Cli::Preview) => serve(preview::run),
+        Ok(Cli::Inspect) => serve(inspect::run),
         Ok(Cli::PublishTaskReport {
             destination,
             sources,
@@ -98,6 +90,21 @@ fn main() -> ExitCode {
             let hint = format!("{error}\n\n{}", cli::help_text());
             fail(&hint, USAGE)
         }
+    }
+}
+
+/// Runs a mode that another process controls. Its commands come from the
+/// standard input, its replies go into the memory of that process.
+fn serve(
+    run: impl FnOnce(&mut StdinLock<'static>, Sender<Stdout>) -> Result<(), worker::SessionError>,
+) -> ExitCode {
+    let output = match Sender::open(io::stdout()) {
+        Ok(output) => output,
+        Err(error) => return fail(&format!("cannot open the shared memory: {error}"), FAILURE),
+    };
+    match run(&mut io::stdin().lock(), output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(&error, FAILURE),
     }
 }
 
@@ -293,7 +300,8 @@ fn print(text: &str) -> ExitCode {
     }
 }
 
-/// Reports on stderr: stdout is reserved for protocol frames.
+/// Reports on stderr: stdout is reserved for results and for the bell of the
+/// shared memory.
 fn fail(message: &dyn std::fmt::Display, status: u8) -> ExitCode {
     // Nothing useful is left to do if stderr itself is gone.
     let _ = writeln!(

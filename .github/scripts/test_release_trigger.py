@@ -119,7 +119,8 @@ class ReleaseTriggerTests(unittest.TestCase):
         app = {"package_name": "studio-app", "version": TAG[1:], "tag": TAG}
         engine = {**app, "package_name": "studio-engine"}
         ui = {**app, "package_name": "studio-ui"}
-        trigger.check_output(json.dumps({"releases": [engine, ui, app]}), TAG)
+        ipc = {**app, "package_name": "studio-ipc"}
+        trigger.check_output(json.dumps({"releases": [ipc, engine, ui, app]}), TAG)
         for result in (
             "", "null", "{", '{"releases": "bad"}', '{"releases": [null]}',
             json.dumps({"releases": [engine]}), json.dumps({"releases": [app, app]}),

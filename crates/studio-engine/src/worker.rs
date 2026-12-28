@@ -1138,9 +1138,10 @@ mod tests {
     use std::io;
     use std::sync::mpsc;
 
-    use studio_domain::protocol::{BuildIdentity, PROTOCOL_VERSION, read_message};
+    use studio_domain::protocol::{BuildIdentity, PROTOCOL_VERSION, read_event, read_message};
 
     use super::*;
+    use crate::preview::test_header;
 
     /// #387: a probe that resolved the file and then fails names that file.
     /// A path that names no file names none.
@@ -1316,6 +1317,50 @@ mod tests {
             matches!(bodies.as_slice(), [_, Event::Progress { progress }, _] if progress.frames_read == 9_999),
             "{bodies:?}"
         );
+    }
+
+    /// Only the newest live picture waits for a stuck writer.
+    #[test]
+    fn a_stuck_writer_gets_the_newest_live_picture() {
+        let outbox = Outbox::default();
+        let (open, gate) = mpsc::channel();
+        let mut sink = Gate(gate, Vec::new());
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| outbox.write_all(&mut sink));
+            outbox.begin_job(1, false);
+            let (feed, _units) = live::Feed::new(live::Request {
+                generation: 0,
+                size: None,
+            });
+            *outbox.feed() = Some(feed);
+            outbox.job_event(
+                1,
+                Event::Stage {
+                    stage: studio_domain::job::Stage::Encoding,
+                },
+            );
+            while !outbox.lock().queue.is_empty() {
+                thread::yield_now();
+            }
+            for frame in 1..=3 {
+                outbox.live_picture(test_header(frame), vec![0; 3]);
+            }
+            assert!(open.send(()).is_ok());
+            while outbox.lock().picture.is_some() {
+                thread::yield_now();
+            }
+            outbox.job_end(1, Event::Cancelled);
+            outbox.close();
+            assert!(matches!(writer.join(), Ok(Ok(()))));
+        });
+        let mut reader = sink.1.as_slice();
+        let mut frames = Vec::new();
+        while let Ok(Some((envelope, _))) = read_event(&mut reader) {
+            if let Event::Picture { picture } = envelope.body {
+                frames.push(picture.frame);
+            }
+        }
+        assert_eq!(frames, [3]);
     }
 
     /// `Working` keeps its place among the job's events: after what came

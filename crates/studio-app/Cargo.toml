@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 studio-domain.workspace = true
+studio-ipc.workspace = true
 studio-ui.workspace = true
 # Winit backend (Wayland + X11 on Linux, native on Windows/macOS) with AccessKit
 # accessibility; FemtoVG on wgpu or OpenGL, with the software renderer as

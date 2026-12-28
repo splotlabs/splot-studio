@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 studio-domain.workspace = true
+studio-ipc.workspace = true
 # serde derives the ffprobe JSON schema; already in the graph through studio-domain.
 serde.workspace = true
 serde_json.workspace = true

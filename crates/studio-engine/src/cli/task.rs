@@ -16,6 +16,7 @@ use studio_domain::protocol::{
 use studio_domain::task::{
     MAX_TASK_REPORT_BYTES, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport, TaskStatus,
 };
+use studio_ipc::{Memory, Receiver};
 use thiserror::Error;
 
 use super::TaskOutput;
@@ -97,10 +98,11 @@ impl Cancellation {
     }
 }
 
-/// A single inspect process. Only this executable's framed protocol crosses the pipe.
+/// A single inspect process. Only this executable's framed protocol crosses
+/// the pipe and the shared memory.
 pub struct Worker {
     child: Child,
-    replies: ChildStdout,
+    replies: Receiver<ChildStdout>,
     control: Arc<Mutex<Control>>,
     cancelled: Cancellation,
     request: u64,
@@ -113,8 +115,8 @@ impl Worker {
     /// # Errors
     /// Returns an error if the process, its pipes or the stdin monitor cannot start.
     pub fn spawn(cancel_stdin: bool) -> Result<Self, WorkerError> {
-        let mut process = child_command("inspect")?;
-        let mut child = process.spawn()?;
+        let memory = Memory::create()?;
+        let mut child = memory.share_with(&mut child_command("inspect")?).spawn()?;
         let (Some(input), Some(replies)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
@@ -122,7 +124,7 @@ impl Worker {
         };
         let worker = Self {
             child,
-            replies,
+            replies: memory.receiver(replies),
             control: Arc::new(Mutex::new(Control {
                 input: Some(input),
                 cancel: None,
