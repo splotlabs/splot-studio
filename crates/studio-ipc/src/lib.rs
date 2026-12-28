@@ -179,9 +179,10 @@ impl<W: Write> Sender<W> {
     }
 
     fn ring(&mut self) -> io::Result<()> {
-        self.announced = self.written;
         self.bell.write_all(&[BELL])?;
-        self.bell.flush()
+        self.bell.flush()?;
+        self.announced = self.written;
+        Ok(())
     }
 }
 
@@ -190,14 +191,15 @@ impl<W: Write> Write for Sender<W> {
         if bytes.is_empty() {
             return Ok(0);
         }
+        // Before the copy: after an error, the caller sends the bytes again.
+        if self.written - self.announced >= PIECE as u64 {
+            self.ring()?;
+        }
         let at = offset(self.written);
         let len = bytes.len().min(self.free()?).min(CAPACITY - at).min(PIECE);
         self.map.put(at, &bytes[..len])?;
         self.written += len as u64;
         self.map.written().store(self.written, Ordering::Release);
-        if self.written - self.announced >= PIECE as u64 {
-            self.ring()?;
-        }
         Ok(len)
     }
 

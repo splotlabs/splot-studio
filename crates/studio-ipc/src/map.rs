@@ -30,7 +30,8 @@ pub(crate) struct Map {
     base: NonNull<u8>,
     /// Linux and Windows find the memory by its name only while the process
     /// that made it has this open.
-    _memory: sys::Handle,
+    #[allow(dead_code)] // Only a test reads it.
+    pub(crate) memory: sys::Handle,
 }
 
 // SAFETY: a mapping belongs to the process, not to a thread, and `Map` has
@@ -157,13 +158,17 @@ mod sys {
         use std::io;
         use std::os::fd::AsRawFd;
 
-        use rustix::fs::{MemfdFlags, memfd_create};
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
         use super::{LEN, Map, map};
 
         pub(in super::super) fn create() -> io::Result<(Map, String)> {
-            let memory = File::from(memfd_create("splot-studio", MemfdFlags::CLOEXEC)?);
+            let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+            let memory = File::from(memfd_create("splot-studio", flags)?);
             memory.set_len(LEN as u64)?;
+            // The other process cannot make it shorter. macOS and Windows
+            // never allow that.
+            fcntl_add_seals(&memory, SealFlags::SHRINK | SealFlags::SEAL)?;
             let name = format!("/proc/{}/fd/{}", std::process::id(), memory.as_raw_fd());
             Ok((map(memory)?, name))
         }
@@ -221,10 +226,7 @@ mod sys {
             )
         }?;
         NonNull::new(base.cast())
-            .map(|base| Map {
-                base,
-                _memory: memory,
-            })
+            .map(|base| Map { base, memory })
             .ok_or_else(|| invalid("The shared memory has no address."))
     }
 
@@ -319,7 +321,7 @@ mod sys {
         NonNull::new(view.Value.cast())
             .map(|base| Map {
                 base,
-                _memory: section,
+                memory: section,
             })
             .ok_or_else(io::Error::last_os_error)
     }

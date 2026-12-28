@@ -143,6 +143,53 @@ fn bytes_without_a_bell_arrive_before_the_end() -> TestResult {
     Ok(())
 }
 
+/// A bell that fails neither repeats bytes nor loses the signal.
+#[test]
+fn a_bell_that_fails_once_changes_nothing() -> TestResult {
+    /// The first `flush` fails.
+    #[derive(Default)]
+    struct Fails(bool, usize);
+
+    impl Write for Fails {
+        fn write(&mut self, bells: &[u8]) -> io::Result<usize> {
+            self.1 += bells.len();
+            Ok(bells.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if std::mem::replace(&mut self.0, true) {
+                return Ok(());
+            }
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+
+    // `write_all` sends the bytes of a failed `write` again.
+    let memory = Memory::create()?;
+    let mut sender = Sender::open_name(&memory.name, Fails::default())?;
+    sender.write_all(&vec![1; 3 * PIECE])?;
+    assert_eq!(sender.written, 3 * PIECE as u64);
+
+    let memory = Memory::create()?;
+    let mut sender = Sender::open_name(&memory.name, Fails::default())?;
+    sender.write_all(b"x")?;
+    assert!(sender.flush().is_err());
+    let before = sender.bell.1;
+    sender.flush()?;
+    assert_eq!(sender.bell.1, before + 1);
+    Ok(())
+}
+
+/// An access after the end of the memory would stop the window.
+#[cfg(unix)]
+#[test]
+fn the_child_cannot_make_the_memory_shorter() -> TestResult {
+    let memory = Memory::create()?;
+    let sender = Sender::open_name(&memory.name, Vec::new())?;
+    assert!(sender.map.memory.set_len(0).is_err());
+    Ok(())
+}
+
 /// Each case leaves no name, so no memory can stay after both processes.
 /// Linux has no names.
 #[cfg(not(target_os = "linux"))]
