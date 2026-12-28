@@ -6,7 +6,7 @@
   "files": {
     ".github/scripts/build-vmaf.cmd": "16ffd80f3b6361f10a00ed4a9796a37ac2af6eee87693c70d730cbe1a2e9f7e8",
     "LICENSE.md": "32239086f11e4180f12eb068a033ce1ccd33be31c6a1a225cb4e6d14d48e223f",
-    "THIRD-PARTY-NOTICES.md": "b5301c504598427a397b3548e1e05ee6a09573e7d1fe2e02dce9dd77eb702b7f",
+    "THIRD-PARTY-NOTICES.md": "58703fefff0a1eb87ce28aa1d38c05f2edf48b946d4a0eec923ad3da93bb2f97",
     "global.json": "fb21e5c3c690bb880374ed4ec8517639d8e73fd887022142ae60897fa73e1893",
     "native/ffmpeg/README.md": "b295f66fff3d8b86b43c71115a3ed4c6fbc758b5930a30753c44b7eb585ab470",
     "native/ffmpeg/build.sh": "f99ce8a237e73e1395c5cc45b5d9e14f79ee1361c546383d146d3f5ef12da195",
