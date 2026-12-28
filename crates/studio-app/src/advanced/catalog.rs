@@ -88,7 +88,6 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
             Class::named(FILTERS, "In-loop filters at tile edges", true)
         }
         "threads" => Class::named(PARALLEL, "Worker threads", false),
-        "sections" => Class::named(PARALLEL, "Parallel key-frame sections", true),
         "tiles" => Class::named(PARALLEL, "Tile layout", false),
         "tile_groups" => Class::named(OUTPUT, "Tile groups", true),
         "crop" => Class::named(OUTPUT, "Crop window", false),
@@ -110,6 +109,7 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
         "bit_depth" => Class::named(SOURCE, "Source bit depth", false),
         "chroma" => Class::named(SOURCE, "Chroma subsampling", false),
         "frame_rate" => Class::named(SOURCE, "Source frame rate", false),
+        "frame_count_hint" => Class::named(SOURCE, "Source frame count", false),
         "content" => Class::named(SOURCE, "Source description and timing", false),
         _ => return None,
     })
@@ -173,11 +173,11 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("gop", &[
         "bitrate_mini_gop_size", "delta_q_res", "key_qindex_boost", "lookahead_frames",
-        "mini_gop_size", "reference_layers", "segmentation", "ssim_aq", "tf_frames", "tf_strength",
-        "tpl_delta_q", "tpl_pyramid", "u_delta_q", "v_delta_q", "y_dc_delta_q",
+        "mini_gop_size", "reference_layers", "segmentation", "tf_frames", "tf_strength",
+        "tpl_delta_q", "tpl_pyramid", "u_delta_q", "v_delta_q", "xpsnr_aq", "y_dc_delta_q",
     ]),
     ("mode_decision", &[
-        "fast_md", "light_leaf", "mds0_budgets", "psy_rd", "skip_early_breakout",
+        "fast_md", "light_leaf", "mds0_budgets", "skip_early_breakout",
     ]),
     ("threading", &[
         "auto_tiles", "wavefront",
@@ -218,8 +218,7 @@ fn preset_title(key: &str) -> String {
         "fast_partition" => return "Fast partition search".to_owned(),
         "tpl_pyramid" => return "Adaptive mini-GOP and TPL pyramid".to_owned(),
         "rdoq" => return "Rate-distortion optimized quantization".to_owned(),
-        "psy_rd" => return "Psychovisual rate-distortion tuning".to_owned(),
-        "ssim_aq" => return "SSIM adaptive quantization".to_owned(),
+        "xpsnr_aq" => return "XPSNR adaptive quantization".to_owned(),
         _ => {}
     }
     let mut title = String::new();

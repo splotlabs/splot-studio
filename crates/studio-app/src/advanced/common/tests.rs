@@ -64,7 +64,7 @@ fn catalog() -> Vec<OptionDescriptor> {
             ]),
         ),
         ("cbr_padding", ValueShape::Bool),
-        ("tune", choice(&["psnr", "ssim", "vq"])),
+        ("tune", choice(&["xpsnr", "psnr"])),
         ("keyint", number(9999)),
         (
             "resize_denominator",
@@ -115,9 +115,9 @@ fn the_default_choice_removes_the_override() {
         (
             "tune",
             VALUE,
-            "SSIM",
             "PSNR",
-            OptionValue::Choice("ssim".into()),
+            "XPSNR",
+            OptionValue::Choice("psnr".into()),
         ),
         ("fast_decode", VALUE, "On", "Off", OptionValue::Bool(true)),
         (
@@ -149,7 +149,7 @@ fn a_bitrate_mode_starts_usable_and_shows_only_its_values() {
         shown(&start)[..2],
         [
             ("Rate control".into(), "Constant quality".into()),
-            ("Optimize for".into(), "PSNR".into())
+            ("Optimize for".into(), "XPSNR".into())
         ]
     );
     let vbr = change(&start, "rate_control", MODE, "Average bitrate");

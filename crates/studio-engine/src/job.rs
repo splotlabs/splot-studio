@@ -306,6 +306,8 @@ fn execute_encode(
         });
     }
     source.start(cancel)?;
+    // The scan of a decoded source counts the frames.
+    config.frame_count_hint = source.frame_count();
     let verified = pass::load(job, &mut source, &config, &policy, cancel)?;
     let verified_identity = verified.map(|artifact| {
         config.first_pass = artifact.bits;
@@ -592,7 +594,8 @@ fn report_policy(
 }
 
 fn prepare_job(job: &JobSpec, source: &Source) -> Result<(Config, Vec<Event>), Stop> {
-    let config = source_config(&source.header, source.content, job.settings.base)?;
+    let mut config = source_config(&source.header, source.content, job.settings.base)?;
+    config.frame_count_hint = source.facts.frame_count;
     let (config, policy) =
         options::job_policy(config, &source.facts, &job.settings).map_err(invalid_policy)?;
     let coded = config.coded();

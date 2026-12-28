@@ -229,8 +229,7 @@ pub struct TraceCost {
     /// The estimated rate in units of 1/256 bit.
     pub rate: u64,
     /// The sum of squared sample errors, or its estimate for
-    /// [`TraceStage::Estimated`]. With the preset's `psy_rd` it also
-    /// has the AC energy loss of luma.
+    /// [`TraceStage::Estimated`].
     pub distortion: u64,
     /// `distortion * 2^24 + lambda_q16 * rate`, with the multiplier of the
     /// superblock.

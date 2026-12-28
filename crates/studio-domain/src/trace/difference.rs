@@ -168,14 +168,9 @@ pub struct Difference {
 impl Difference {
     /// Compare a checked pair in the same frame and cost schema.
     #[must_use]
-    pub fn between(
-        a: &TraceEvent,
-        b: &TraceEvent,
-        searches: Option<[TraceSuperblock; 2]>,
-        psy_rd: [Option<u8>; 2],
-    ) -> Self {
+    pub fn between(a: &TraceEvent, b: &TraceEvent, searches: Option<[TraceSuperblock; 2]>) -> Self {
         use TraceEvent::{Committed, Mode, Partition, Superblock};
-        let compatible = psy_rd[0].is_some() && psy_rd[0] == psy_rd[1] && searches.is_some();
+        let compatible = searches.is_some();
         let (choice_changed, costs) = match (a, b) {
             (Mode(x), Mode(y)) => (
                 Some(x.candidate != y.candidate),

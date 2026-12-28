@@ -366,7 +366,7 @@ fn cli_options_reach_the_encoder_and_change_the_output() -> TestResult {
             "true",
             "--option",
             "tune",
-            r#""vq""#,
+            r#""psnr""#,
             "--option",
             "preset.min_block_log2",
             "[3,4,4,4]",
@@ -383,7 +383,7 @@ fn cli_options_reach_the_encoder_and_change_the_output() -> TestResult {
     config.threads = ThreadCount::Fixed(NonZeroUsize::new(2).ok_or("invalid thread count")?);
     config.keyint = NonZeroU32::new(2).ok_or("invalid keyframe interval")?;
     config.film_grain = true;
-    config.tune = Tune::Vq;
+    config.tune = Tune::Psnr;
     config.preset_overrides = vec![
         ("min_block_log2".into(), "3,4,4,4".into()),
         ("rdoq".into(), "false".into()),

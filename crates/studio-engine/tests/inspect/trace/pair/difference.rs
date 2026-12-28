@@ -52,7 +52,6 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
             matches!(hit.row.event,TraceEvent::Mode(m) if m.stage==TraceStage::Deadzone && m.planes==[true,false,false]
             && matches!(m.candidate.prediction,TracePrediction::Intra(intra) if intra.y_mode == TraceIntraMode::D67))
         );
-        assert_eq!(page.psy_rd, [Some(0); 2]);
         let winners = if tag == "420" {
             [Some(893), Some(892)]
         } else {

@@ -134,8 +134,7 @@ A frame match has no spatial rectangle and returns `overlap` as `None`.
   sample units. A deadzone estimate is approximate. An estimated trial has no
   transform or entropy coding, so its distortion is an estimate too. The count of incompatible
   modes excludes other stages and plane sets from the matches.
-  Different or uncertain `preset.psy_rd` percentages prevent cost and
-  lambda comparisons. If a cost is absent, its change is unavailable.
+  If a cost is absent, its change is unavailable.
   Studio uses the recorded totals. It does not recompute a winner.
 - Read the measured bits, most bits allowed, base quantizer and recode count
   changes for the two committed codings. A change of the limit requires a
@@ -211,7 +210,5 @@ capture. Only the last attempt has output bytes.
 | 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (177, 2288), (191, 1704), (196, 520) |
 | 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (235, 1696), (251, 304) |
 
-With one frame from this generator, change only `preset.psy_rd` from
-0 to 37. The matching modes retain their outcomes and report incompatible
-costs. The single-trace tests also check committed nodes against decoded
+The single-trace tests also check committed nodes against decoded
 blocks and compare traced and untraced output bytes.

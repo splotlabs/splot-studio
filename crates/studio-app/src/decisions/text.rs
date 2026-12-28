@@ -368,7 +368,7 @@ fn costs(facts: &mut Vec<Fact>, cost: &TraceCost, lambda_q16: Option<u64>) {
     facts.push((
         "Distortion",
         format!(
-            "{}: the sum of squared sample errors, or its estimate at the estimated stage. With the preset's psy_rd it also has the AC energy loss of luma.",
+            "{}: the sum of squared sample errors, or its estimate at the estimated stage.",
             count(cost.distortion)
         ),
     ));

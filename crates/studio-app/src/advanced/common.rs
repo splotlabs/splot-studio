@@ -77,7 +77,7 @@ const COMMON: &[Common] = &[
         label: "Optimize for",
         unit: "",
         hint: "",
-        choices: &[("psnr", "PSNR"), ("ssim", "SSIM"), ("vq", "Visual")],
+        choices: &[("xpsnr", "XPSNR"), ("psnr", "PSNR")],
     },
     Common {
         section: VIDEO,

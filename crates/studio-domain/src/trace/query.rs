@@ -404,7 +404,6 @@ mod tests {
                 &frame, &frame,
             )),
             incompatible_modes: u64::MAX,
-            psy_rd: [Some(200); 2],
             coding,
             other: Some(coding),
             correspondence: Correspondence::Matched,

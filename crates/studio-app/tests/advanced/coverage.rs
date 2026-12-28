@@ -109,6 +109,7 @@ pub(super) fn check_catalog(rig: &Rig) -> TestResult {
         "bit_depth",
         "chroma",
         "frame_rate",
+        "frame_count_hint",
         "first_pass",
         "preset",
         "preset_overrides",
@@ -145,7 +146,7 @@ pub(super) fn check_explicit_values(rig: &Rig) {
     let window = rig.window();
     for (key, field, input, expected) in [
         ("film_grain", "value", "Off", OptionValue::Bool(false)),
-        ("tune", "value", "ssim", OptionValue::Choice("ssim".into())),
+        ("tune", "value", "psnr", OptionValue::Choice("psnr".into())),
         (
             "resize_denominator",
             "value/@state",

@@ -599,10 +599,8 @@ fn cost_changes_preserve_unsigned_extremes_and_exclude_other_domains() -> TestRe
         },
         ..trial
     });
-    let compare =
-        |x: &TraceEvent, y: &TraceEvent, psy| Difference::between(x, y, Some([search; 2]), psy);
-    let same = [Some(0); 2];
-    let change = compare(&a, &b, same);
+    let compare = |x: &TraceEvent, y: &TraceEvent| Difference::between(x, y, Some([search; 2]));
+    let change = compare(&a, &b);
     assert_eq!(change.status, [Status::Unknown; 2]);
     assert!(matches!(
         change.costs,
@@ -616,7 +614,7 @@ fn cost_changes_preserve_unsigned_extremes_and_exclude_other_domains() -> TestRe
         change
     );
     assert!(matches!(
-        compare(&b, &a, same).costs,
+        compare(&b, &a).costs,
         Costs::Comparable {
             total: Change::Decrease(u128::MAX),
             ..
@@ -637,12 +635,11 @@ fn cost_changes_preserve_unsigned_extremes_and_exclude_other_domains() -> TestRe
             counterpart(&a, &other, trial.block.coded),
             Some(Alignment::IncompatibleMode)
         );
-        assert_eq!(compare(&a, &other, same).costs, Costs::Incompatible);
-        assert_eq!(compare(&a, &other, same).lambda_q16, None);
+        assert_eq!(compare(&a, &other).costs, Costs::Incompatible);
+        assert_eq!(compare(&a, &other).lambda_q16, None);
     }
-    for psy in [[None, None], [Some(0), None], [Some(0), Some(1)]] {
-        assert_eq!(compare(&a, &b, psy).costs, Costs::Incompatible);
-        assert_eq!(compare(&a, &b, psy).lambda_q16, None);
-    }
+    let unknown = Difference::between(&a, &b, None);
+    assert_eq!(unknown.costs, Costs::Incompatible);
+    assert_eq!(unknown.lambda_q16, None);
     Ok(())
 }

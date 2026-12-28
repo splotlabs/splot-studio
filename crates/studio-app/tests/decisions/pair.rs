@@ -424,9 +424,8 @@ fn motion(depth: u8, frames: usize) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) {
-    use studio_domain::options::OptionValue;
-    let frames = if rate { 6 } else { 1 };
+pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8) {
+    let frames = 6;
     let bytes = motion(depth, frames);
     rig.dispatch(Intent::PresetEdited(8));
     rig.dispatch(Intent::CrfEdited(30));
@@ -439,19 +438,13 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
         ))
         .unwrap_or_else(|e| unreachable!("{e}"));
         if changed {
-            if rate {
-                settings.values.insert(
-                    "rate_control".into(),
-                    serde_json::from_value(serde_json::json!({
-                        "mode":"cbr","bitrate_kbps":16,"buffer_ms":100,"initial_ms":50
-                    }))
-                    .unwrap_or_else(|e| unreachable!("{e}")),
-                );
-            } else {
-                settings
-                    .values
-                    .insert("preset.psy_rd".into(), OptionValue::Integer(37));
-            }
+            settings.values.insert(
+                "rate_control".into(),
+                serde_json::from_value(serde_json::json!({
+                    "mode":"cbr","bitrate_kbps":16,"buffer_ms":100,"initial_ms":50
+                }))
+                .unwrap_or_else(|e| unreachable!("{e}")),
+            );
         }
         // A finished file shows its own settings. The next file takes new ones.
         rig.dispatch(Intent::FilesOpened(vec![path.clone()]));
@@ -465,8 +458,8 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
             .unwrap_or_else(|| unreachable!("no capture"));
         format!("convert:{id}")
     };
-    let first = capture(rate);
-    let second = capture(!rate);
+    let first = capture(true);
+    let second = capture(false);
     replace_single_check(rig);
     studio_app::render_jobs(&rig.window, &rig.session.jobs());
     for (key, b) in [(first, false), (second, true)] {
@@ -484,20 +477,8 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
         }
     }
     rig.settle("decisions", ready);
-    if rate {
-        recodes(rig, depth);
-        round_trip(rig, scratch, &format!("jobs-{depth}"));
-    } else {
-        rig.global()
-            .invoke_set_kind("partition_trials".into(), false);
-        rig.settle("mode trials", |_| true);
-        rig.global().invoke_select(2, 0);
-        rig.settle("energy penalty", ready);
-        let report = rig.global().get_explanation();
-        assert!(report.contains("Incompatible cost domains"), "{report}");
-        assert!(!report.contains("Rate change") && !report.contains("Lambda"));
-        assert!(rig.session.investigation_report().contains(report.as_str()));
-    }
+    recodes(rig, depth);
+    round_trip(rig, scratch, &format!("jobs-{depth}"));
     rig.global().invoke_close();
     rig.settle("dismiss", |s| !s.decisions().is_open());
 }

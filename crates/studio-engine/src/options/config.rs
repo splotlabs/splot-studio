@@ -32,6 +32,7 @@ pub(super) fn from_source(
         ChromaLayout::Yuv444 => PixelFormat::Yuv444,
     };
     config.frame_rate = (source.frame_rate.num, source.frame_rate.den);
+    config.frame_count_hint = source.frame_count;
     let color = source.color;
     config.content.color_primaries = color.primaries.unwrap_or(config.content.color_primaries);
     config.content.transfer_characteristics = color
@@ -130,7 +131,6 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             };
         }
         "threads" => config.threads = threads(&Record::new(key, value)?)?,
-        "sections" => config.sections = nonzero(key, NonZeroU32::new(integer(key, value)?))?,
         "content" => {
             let record = Record::new(key, value)?;
             record.check_record()?;
@@ -182,8 +182,8 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
         }
         "single_picture" => config.single_picture = boolean(key, value)?,
         "tune" => config.tune = tune(key, value)?,
-        "width" | "height" | "bit_depth" | "chroma" | "frame_rate" | "first_pass"
-        | "preset_overrides" | "preset" | "output" => {
+        "width" | "height" | "bit_depth" | "chroma" | "frame_rate" | "frame_count_hint"
+        | "first_pass" | "preset_overrides" | "preset" | "output" => {
             return Err(FieldError::new(key, "This option is read-only here."));
         }
         _ => return Err(FieldError::new(key, "The encoder option is unknown.")),
@@ -214,10 +214,9 @@ fn content_class(key: &str, value: &OptionValue) -> Result<ContentClass, FieldEr
 
 fn tune(key: &str, value: &OptionValue) -> Result<Tune, FieldError> {
     match value {
+        OptionValue::Choice(choice) if choice == "xpsnr" => Ok(Tune::Xpsnr),
         OptionValue::Choice(choice) if choice == "psnr" => Ok(Tune::Psnr),
-        OptionValue::Choice(choice) if choice == "ssim" => Ok(Tune::Ssim),
-        OptionValue::Choice(choice) if choice == "vq" => Ok(Tune::Vq),
-        _ => Err(FieldError::new(key, "Select psnr, ssim, or vq.")),
+        _ => Err(FieldError::new(key, "Select xpsnr or psnr.")),
     }
 }
 
@@ -471,6 +470,10 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         }),
         "chroma" => choice(config.chroma.as_str()),
         "frame_rate" => ratio(config.frame_rate),
+        "frame_count_hint" => config
+            .frame_count_hint
+            .and_then(|frames| i64::try_from(frames).ok())
+            .map_or(OptionValue::None, number),
         "content" => content_value(&config.content),
         "key_frame_metadata" => key_frame_metadata_value(&config.key_frame_metadata),
         "frame_metadata" => frame_metadata_value(&config.frame_metadata),
@@ -478,7 +481,6 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         "rate_control" => rate_control_value(config.rate_control)?,
         "tiles" => tile_value(&config.tiles),
         "tile_groups" => number(config.tile_groups.get()),
-        "sections" => number(config.sections.get()),
         "keyint" => number(config.keyint.get()),
         "min_keyint" => config
             .min_keyint
@@ -540,9 +542,8 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         }),
         "single_picture" => Bool(config.single_picture),
         "tune" => choice(match config.tune {
+            Tune::Xpsnr => "xpsnr",
             Tune::Psnr => "psnr",
-            Tune::Ssim => "ssim",
-            Tune::Vq => "vq",
         }),
         _ => return None,
     })
