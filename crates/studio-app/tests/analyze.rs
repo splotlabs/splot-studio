@@ -1874,7 +1874,7 @@ fn cut_items(rig: &Rig) -> Vec<String> {
 }
 
 /// No window width cuts a control of Bitstream at the right edge. The panels
-/// stack below 760 px, and the navigator gives way above it.
+/// stack below 780 px, and the navigator gives way above it.
 fn bitstream_fits_each_width(rig: &mut Rig) {
     let mut cut = Vec::new();
     for bytes in [true, false] {
