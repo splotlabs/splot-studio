@@ -119,7 +119,33 @@ fn the_mapping_refuses_a_position_outside_the_ring() -> TestResult {
     Ok(())
 }
 
+/// The start of a message that a killed writer left must not look like
+/// a clean end.
+#[test]
+fn bytes_without_a_bell_arrive_before_the_end() -> TestResult {
+    /// Writes while the reader waits, then ends.
+    struct Killed(Option<Sender<Vec<u8>>>);
+
+    impl Read for Killed {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if let Some(mut sender) = self.0.take() {
+                sender.write_all(b"cut")?;
+            }
+            Ok(0)
+        }
+    }
+
+    let memory = Memory::create()?;
+    let writer = Killed(Some(Sender::open_name(&memory.name, Vec::new())?));
+    let mut got = String::new();
+    memory.receiver(writer).read_to_string(&mut got)?;
+    assert_eq!(got, "cut");
+    Ok(())
+}
+
 /// Each case leaves no name, so no memory can stay after both processes.
+/// Linux has no names.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn the_name_is_gone_after_the_child_opened_it_or_never_did() -> TestResult {
     let memory = Memory::create()?;

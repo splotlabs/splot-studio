@@ -11,6 +11,8 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Clip, TestResult, leftovers, settings, spec};
@@ -1138,7 +1140,7 @@ fn a_killed_worker_publishes_nothing_and_leaves_its_temporary_file() -> TestResu
 /// reply and the terminal event arrive.
 #[test]
 fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
-    const HELLOS: u64 = 3000;
+    const REPLIES: u64 = 6000;
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("in.y4m");
     Clip::new(16, 8, "420", 4).write(&src)?;
@@ -1154,20 +1156,27 @@ fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
     // The job writes once its temporary file is answered.
     live.read_until(|e| matches!(e, Event::Working { .. }))?;
     let mut stdin = live.stdin.take().ok_or("no stdin")?;
-    // Far more replies than the pipe holds; written from another thread
+    // More replies than the shared memory holds; written from another thread
     // because the worker stops reading once its reply backlog is full.
+    let sent = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&sent);
     let flood = std::thread::spawn(move || -> std::io::Result<ChildStdin> {
-        for id in 0..HELLOS {
-            let client = BuildIdentity {
-                name: "flood".into(),
-                version: "0".into(),
-            };
+        for id in 0..REPLIES {
             let mut bytes = Vec::new();
             let _ = write_message(
                 &mut bytes,
-                &Envelope::new(100 + id, Command::Hello { client }),
+                &Envelope::new(
+                    100 + id,
+                    Command::DescribeOptions {
+                        schema: OPTIONS_SCHEMA_VERSION,
+                        // The page with the most text, about 8 KB.
+                        first: 5,
+                        count: MAX_OPTIONS_PAGE_ITEMS,
+                    },
+                ),
             );
             stdin.write_all(&bytes)?;
+            counter.store(id + 1, Ordering::Relaxed);
         }
         Ok(stdin)
     });
@@ -1179,22 +1188,30 @@ fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The memory, the backlog and the input pipe are full when this stops.
+    let mut before = 0;
+    while before != sent.load(Ordering::Relaxed) || before == 0 {
+        before = sent.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(before < REPLIES, "the worker did not wait for its reader");
     let mut stdout = Vec::new();
     let reader = std::thread::spawn(move || live.stdout.read_to_end(&mut stdout).map(|_| stdout));
     let stdin = flood.join().map_err(|_| "flood panicked")??;
     drop(stdin);
     let bytes = reader.join().map_err(|_| "reader panicked")??;
+    assert!(bytes.len() > studio_ipc::CAPACITY, "{}", bytes.len());
     assert_eq!(live.child.wait()?.code(), Some(0));
     let mut events = Vec::new();
     let mut slice = bytes.as_slice();
     while let Some(event) = read_message::<Event>(&mut slice)? {
         events.push(event);
     }
-    let hellos = events
+    let replies = events
         .iter()
-        .filter(|e| matches!(e.body, Event::Hello { .. }))
+        .filter(|e| matches!(e.body, Event::OptionsDescribed { .. }))
         .count();
-    assert_eq!(hellos as u64, HELLOS);
+    assert_eq!(replies as u64, REPLIES);
     let ends: Vec<_> = events.iter().filter(|e| terminal(&e.body)).collect();
     assert!(
         matches!(

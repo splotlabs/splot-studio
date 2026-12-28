@@ -15,7 +15,8 @@
 //!
 //! Commands go through the standard input of the engine. All events, also the
 //! small ones, go through the shared memory of the `studio-ipc` crate, which
-//! is a byte stream for this module.
+//! is a byte stream for this module. An engine from before version 91 does not
+//! use that memory, and its output is an I/O error.
 //!
 //! Three engine processes speak it: a job worker, the preview process and
 //! the inspect process, which serves the [`crate::analysis`] commands.

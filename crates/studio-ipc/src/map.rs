@@ -13,7 +13,7 @@
 
 use std::io;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use crate::{CAPACITY, invalid};
 
@@ -28,9 +28,9 @@ const LEN: usize = RING_AT + CAPACITY;
 #[derive(Debug)]
 pub(crate) struct Map {
     base: NonNull<u8>,
-    /// Keeps the name valid: Windows removes it with the last handle.
-    #[cfg(windows)]
-    _section: std::os::windows::io::OwnedHandle,
+    /// Linux and Windows find the memory by its name only while the process
+    /// that made it has this open.
+    _memory: sys::Handle,
 }
 
 // SAFETY: a mapping belongs to the process, not to a thread, and `Map` has
@@ -40,22 +40,7 @@ unsafe impl Send for Map {}
 impl Map {
     /// Makes new memory, filled with zeros, and its name.
     pub(crate) fn create() -> io::Result<(Self, String)> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        loop {
-            // macOS allows 31 characters.
-            let name = format!(
-                "{}splot-{:x}-{:x}",
-                sys::PREFIX,
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            match sys::create(&name) {
-                Ok(map) => return Ok((map, name)),
-                // From a process with the same ID that was killed.
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
+        sys::create()
     }
 
     /// Maps the memory that another process made.
@@ -122,52 +107,107 @@ pub(crate) fn forget(name: &str) {
     sys::forget(name);
 }
 
+/// Makes memory with the first free name.
+#[cfg(not(target_os = "linux"))]
+fn numbered(prefix: &str, make: impl Fn(&str) -> io::Result<Map>) -> io::Result<(Map, String)> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        // macOS allows 31 characters.
+        let name = format!("{prefix}splot-{:x}-{number:x}", std::process::id());
+        match make(&name) {
+            Ok(map) => return Ok((map, name)),
+            // From a process with the same ID that was killed.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[cfg(unix)]
 mod sys {
     use std::fs::File;
     use std::io;
     use std::ptr::{self, NonNull};
 
-    use rustix::fs::Mode;
     use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
-    use rustix::shm::{self, OFlags};
 
     use super::{LEN, Map, invalid};
 
-    pub(super) const PREFIX: &str = "/";
+    pub(super) type Handle = File;
 
-    pub(super) fn create(name: &str) -> io::Result<Map> {
-        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::RDWR;
-        let memory = File::from(shm::open(name, flags, Mode::RUSR | Mode::WUSR)?);
-        allocate(&memory)
-            .and_then(|()| map(&memory))
-            .inspect_err(|_| forget(name))
-    }
+    pub(super) use name::{create, forget};
 
     pub(super) fn open(name: &str) -> io::Result<Map> {
-        let memory = File::from(shm::open(name, OFlags::RDWR, Mode::empty())?);
+        let memory = name::open(name)?;
         // An access after the end of the memory stops the process.
         if memory.metadata()?.len() < LEN as u64 {
             return Err(invalid("The shared memory is too small."));
         }
-        map(&memory)
+        map(memory)
     }
 
-    pub(super) fn forget(name: &str) {
-        // Usually the other process has removed it.
-        let _ = shm::unlink(name);
+    /// Memory without a file system: the small limit of `/dev/shm` in
+    /// a container does not apply, and no name can stay behind.
+    #[cfg(target_os = "linux")]
+    mod name {
+        use std::fs::File;
+        use std::io;
+        use std::os::fd::AsRawFd;
+
+        use rustix::fs::{MemfdFlags, memfd_create};
+
+        use super::{LEN, Map, map};
+
+        pub(in super::super) fn create() -> io::Result<(Map, String)> {
+            let memory = File::from(memfd_create("splot-studio", MemfdFlags::CLOEXEC)?);
+            memory.set_len(LEN as u64)?;
+            let name = format!("/proc/{}/fd/{}", std::process::id(), memory.as_raw_fd());
+            Ok((map(memory)?, name))
+        }
+
+        pub(super) fn open(name: &str) -> io::Result<File> {
+            File::options().read(true).write(true).open(name)
+        }
+
+        pub(in super::super) const fn forget(_name: &str) {}
     }
 
-    fn allocate(memory: &File) -> io::Result<()> {
-        memory.set_len(LEN as u64)?;
-        // Linux stops a process that writes when its shared memory is used
-        // up. This gives an error now, before a job can start.
-        #[cfg(target_os = "linux")]
-        rustix::fs::fallocate(memory, rustix::fs::FallocateFlags::empty(), 0, LEN as u64)?;
-        Ok(())
+    #[cfg(not(target_os = "linux"))]
+    mod name {
+        use std::fs::File;
+        use std::io;
+
+        use rustix::fs::Mode;
+        use rustix::shm::{self, OFlags};
+
+        use super::super::numbered;
+        use super::{LEN, Map, map};
+
+        pub(in super::super) fn create() -> io::Result<(Map, String)> {
+            let flags = OFlags::CREATE | OFlags::EXCL | OFlags::RDWR;
+            numbered("/", |name| {
+                let memory = File::from(shm::open(name, flags, Mode::RUSR | Mode::WUSR)?);
+                memory
+                    .set_len(LEN as u64)
+                    .and_then(|()| map(memory))
+                    .inspect_err(|_| forget(name))
+            })
+        }
+
+        pub(super) fn open(name: &str) -> io::Result<File> {
+            Ok(File::from(shm::open(name, OFlags::RDWR, Mode::empty())?))
+        }
+
+        pub(in super::super) fn forget(name: &str) {
+            // Usually the other process has removed it.
+            let _ = shm::unlink(name);
+        }
     }
 
-    fn map(memory: &File) -> io::Result<Map> {
+    fn map(memory: File) -> io::Result<Map> {
         // SAFETY: the address is free to choose, so this replaces no other
         // mapping. The memory has at least `LEN` bytes.
         let base = unsafe {
@@ -176,12 +216,15 @@ mod sys {
                 LEN,
                 ProtFlags::READ | ProtFlags::WRITE,
                 MapFlags::SHARED,
-                memory,
+                &memory,
                 0,
             )
         }?;
         NonNull::new(base.cast())
-            .map(|base| Map { base })
+            .map(|base| Map {
+                base,
+                _memory: memory,
+            })
             .ok_or_else(|| invalid("The shared memory has no address."))
     }
 
@@ -206,14 +249,18 @@ mod sys {
         MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
     };
 
-    use super::{LEN, Map};
+    use super::{LEN, Map, numbered};
 
-    /// The names of the session of the user.
-    pub(super) const PREFIX: &str = "Local\\";
+    pub(super) type Handle = OwnedHandle;
 
     const ACCESS: u32 = FILE_MAP_READ | FILE_MAP_WRITE;
 
-    pub(super) fn create(name: &str) -> io::Result<Map> {
+    pub(super) fn create() -> io::Result<(Map, String)> {
+        // A name of the session of the user.
+        numbered("Local\\", section)
+    }
+
+    fn section(name: &str) -> io::Result<Map> {
         let name = wide(name);
         let len = u32::try_from(LEN).map_err(io::Error::other)?;
         // SAFETY: `INVALID_HANDLE_VALUE` asks for memory without a file. The
@@ -272,7 +319,7 @@ mod sys {
         NonNull::new(view.Value.cast())
             .map(|base| Map {
                 base,
-                _section: section,
+                _memory: section,
             })
             .ok_or_else(io::Error::last_os_error)
     }

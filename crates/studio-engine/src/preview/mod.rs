@@ -2408,4 +2408,29 @@ fn out_of_range(index: u64, count: Option<u64>) -> Stopped {
 }
 
 #[cfg(test)]
+pub(crate) fn test_header(frame: u64) -> PictureHeader {
+    use studio_domain::preview::{ColorBasis, ColorMatrix, PictureOrigin};
+    PictureHeader {
+        planar: false,
+        generation: 0,
+        origin: PictureOrigin::Result,
+        output: None,
+        options: PictureOptions::default(),
+        document_info: None,
+        frame,
+        time: None,
+        frame_count: None,
+        width: 1,
+        height: 1,
+        frame_width: 1,
+        frame_height: 1,
+        view: PictureView::Fit,
+        basis: ColorBasis {
+            matrix: ColorMatrix::Bt709,
+            assumed: true,
+        },
+    }
+}
+
+#[cfg(test)]
 mod tests;

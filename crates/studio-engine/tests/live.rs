@@ -365,17 +365,15 @@ fn an_invalid_live_box_is_reported_and_the_job_runs() -> TestResult {
 }
 
 /// A peer that does not read while the job runs, after it answered the
-/// temporary file, gets the terminal event once it reads; the job never
-/// waited for it, and pictures did not pile up (only the newest one is
-/// kept).
+/// temporary file, gets the terminal event once it reads, and the job never
+/// waited for it.
 #[test]
-fn a_reader_that_stalls_gets_the_newest_picture_and_the_end() -> TestResult {
+fn a_reader_that_stalls_gets_a_picture_and_the_end() -> TestResult {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("in.y4m");
     Clip::new(64, 48, "420", 60).write(&src)?;
     let dst = dir.path().join("out.ivf");
     let mut worker = Worker::spawn()?;
-    // 40x30 pictures: the pipe holds a few of them, then the writer blocks.
     worker.send(
         1,
         Command::Start {

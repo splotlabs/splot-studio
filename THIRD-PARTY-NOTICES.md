@@ -24,8 +24,8 @@ is missing or not among the reviewed identifiers in `xtask/src/notices.rs`.
 | `ureq` | 3.6.0 | MIT OR Apache-2.0 | studio-app |
 | `ring` | 0.17.14 | Apache-2.0 AND ISC | studio-app |
 | `rfd` | 0.18.0 | MIT | studio-app |
-| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | studio-engine (Unix), studio-app (Unix) |
-| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | studio-app (Windows) |
+| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | studio-engine (Unix), studio-app (Unix), studio-ipc (Unix) |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | studio-engine (Windows), studio-app (Windows), studio-ipc (Windows) |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | studio-engine |
 | `directories` | 6.0.0 | MIT OR Apache-2.0 | studio-app |
 | `splot-encode`, `splot-decode`, `splot-validate`, `splot-parser`, `splot-core`, `splot-recon` | Git release tag in `Cargo.toml`, commit in `Cargo.lock` | PolyForm-Noncommercial-1.0.0 (same owner) | studio-engine |

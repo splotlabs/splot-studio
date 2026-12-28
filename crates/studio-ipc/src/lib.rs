@@ -95,19 +95,22 @@ impl<R: Read> Read for Receiver<R> {
         if bytes.is_empty() {
             return Ok(0);
         }
+        let mut ended = false;
         let ready = loop {
             let written = self.memory.map.written().load(Ordering::Acquire);
             match in_ring(written, self.read)? {
+                0 if ended => return Ok(0),
                 0 => {}
                 ready => break ready,
             }
             let mut bells = [0; 64];
             let count = self.bell.read(&mut bells)?;
-            if count == 0 {
-                return Ok(0);
-            }
+            // A writer that was killed can leave bytes without a bell.
+            ended = count == 0;
             if bells[..count].iter().any(|byte| *byte != BELL) {
-                return Err(invalid("The engine wrote other data to its output."));
+                return Err(invalid(
+                    "The engine does not use the shared memory. It can be another version.",
+                ));
             }
         };
         let at = offset(self.read);
@@ -150,8 +153,7 @@ impl<W: Write> Sender<W> {
 
     fn open_name(name: &str, bell: W) -> io::Result<Self> {
         let map = Map::open(name)?;
-        // The memory now lives as long as one of the two processes, and no
-        // process can leave it behind.
+        // The memory now goes away with the last of the two processes.
         map::forget(name);
         Ok(Self {
             map,
@@ -169,9 +171,8 @@ impl<W: Write> Sender<W> {
             if used < CAPACITY {
                 return Ok(CAPACITY - used);
             }
-            // This fails when the reader ended. It stops here, without a
-            // pause that repeats, when the reader stands still: the pipe
-            // becomes full too.
+            // This fails when the reader ended. When the reader stands still,
+            // the pipe becomes full too, and the writer sleeps here.
             self.ring()?;
             thread::sleep(FULL_PAUSE);
         }

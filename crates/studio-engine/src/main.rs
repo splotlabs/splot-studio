@@ -300,7 +300,8 @@ fn print(text: &str) -> ExitCode {
     }
 }
 
-/// Reports on stderr: stdout is reserved for protocol frames.
+/// Reports on stderr: stdout is reserved for results and for the bell of the
+/// shared memory.
 fn fail(message: &dyn std::fmt::Display, status: u8) -> ExitCode {
     // Nothing useful is left to do if stderr itself is gone.
     let _ = writeln!(
