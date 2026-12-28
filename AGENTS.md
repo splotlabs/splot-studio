@@ -107,6 +107,7 @@ studio-domain   pure job/media/protocol values and policy; no GUI/native/codec/S
 studio-app      Slint UI and preview presentation -> studio-domain
 studio-ui       code generated from crates/studio-app/ui; no handwritten logic; used by studio-app
 studio-engine   worker/supervisor/codec orchestration -> studio-domain, splot-* APIs
+studio-ipc      shared memory for engine output; its unsafe code is in one module; used by app and engine
 studio-media    audited FFmpeg input adapter -> studio-domain; added only when used
 xtask           standalone development automation
 ```

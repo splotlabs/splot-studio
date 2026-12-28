@@ -28,6 +28,7 @@ use studio_app::instance::DATA_DIR_VAR;
 use studio_domain::protocol::{
     BuildIdentity, Command as Request, Envelope, Event, read_event, write_message,
 };
+use studio_ipc::Memory;
 
 /// The longest wait for the main window of the app.
 const WINDOW_TIMEOUT_SECS: u32 = 120;
@@ -125,7 +126,9 @@ fn modules(child: &mut Child, window: bool) -> Vec<PathBuf> {
 /// Starts the engine worker of `scratch`, waits for its answer to `Hello`
 /// and returns its modules.
 fn engine_modules(scratch: &Scratch) -> Vec<PathBuf> {
-    let mut child = Command::new(&scratch.exe)
+    let memory = Memory::create().unwrap_or_else(|e| unreachable!("no shared memory: {e}"));
+    let mut child = memory
+        .share_with(&mut Command::new(&scratch.exe))
         .arg("worker")
         .current_dir(&scratch.dir)
         .stdin(Stdio::piped())
@@ -133,9 +136,10 @@ fn engine_modules(scratch: &Scratch) -> Vec<PathBuf> {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", scratch.exe.display()));
-    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         unreachable!("no pipes to the engine")
     };
+    let mut stdout = memory.receiver(stdout);
     let hello = Request::Hello {
         client: BuildIdentity {
             name: "studio-app-dll-search".into(),

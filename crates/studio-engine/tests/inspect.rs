@@ -61,6 +61,7 @@ use studio_domain::settings::OutputKind;
 use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxValue};
 use studio_domain::timeline::{TimelineSelection, TimelineTarget, TimelineTime, TimelineView};
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationCompletion, ValidationSettings};
+use studio_ipc::{Memory, Receiver};
 
 const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 
@@ -70,7 +71,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 struct Inspect {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: Receiver<ChildStdout>,
     next_id: u64,
     answer_temps: bool,
 }
@@ -85,7 +86,9 @@ impl Inspect {
     }
 
     fn spawn_in(mode: &str, cache: Option<&Path>) -> Result<Self, Box<dyn Error>> {
+        let memory = Memory::create()?;
         let mut process = Process::new(BIN);
+        memory.share_with(&mut process);
         if let Some(dir) = cache {
             process.env(studio_domain::analysis::FILMSTRIP_DIR_VAR, dir);
         }
@@ -96,7 +99,7 @@ impl Inspect {
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stdout = memory.receiver(child.stdout.take().ok_or("no stdout")?);
         Ok(Self {
             child,
             stdin,

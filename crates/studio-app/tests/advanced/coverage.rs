@@ -9,19 +9,23 @@ use studio_domain::options::{MAX_OPTIONS_PAGE_ITEMS, OptionDescriptor, OptionVal
 use studio_domain::protocol::{
     BuildIdentity, Command, Envelope, Event, read_message, write_message,
 };
+use studio_ipc::Memory;
 
 use super::{Rig, edit, engine, keys};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn describe_worker() -> TestResult<BTreeMap<String, OptionDescriptor>> {
-    let mut worker = Process::new(engine())
+    let memory = Memory::create()?;
+    let mut worker = memory
+        .share_with(&mut Process::new(engine()))
         .arg("worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut input = worker.stdin.take().ok_or("Expected worker input.")?;
-    let mut output = worker.stdout.take().ok_or("Expected worker output.")?;
+    let output = worker.stdout.take().ok_or("Expected worker output.")?;
+    let mut output = memory.receiver(output);
     write_message(
         &mut input,
         &Envelope::new(

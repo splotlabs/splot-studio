@@ -25,6 +25,7 @@ use studio_domain::protocol::{Command, Envelope, ErrorCode, Event, read_event, w
 use studio_domain::settings::OutputKind;
 use studio_engine::live::INTERVAL;
 use studio_engine::picture::{self, Frame};
+use studio_ipc::{Memory, Receiver};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
@@ -43,19 +44,21 @@ const SMALL: PictureBox = PictureBox {
 struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: Receiver<ChildStdout>,
 }
 
 impl Worker {
     fn spawn() -> Fallible<Self> {
-        let mut child = Process::new(BIN)
+        let memory = Memory::create()?;
+        let mut child = memory
+            .share_with(&mut Process::new(BIN))
             .arg("worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stdout = memory.receiver(child.stdout.take().ok_or("no stdout")?);
         Ok(Self {
             child,
             stdin,

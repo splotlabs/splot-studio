@@ -45,12 +45,11 @@ pub enum Cli {
     Help,
     /// Print build and protocol identity and exit successfully.
     Version,
-    /// Serve the framed protocol on stdin/stdout.
+    /// Serve the framed protocol to the process that made the shared memory.
     Worker,
-    /// Serve pictures and playback over the framed protocol on stdin/stdout.
+    /// Serve pictures and playback over the framed protocol.
     Preview,
-    /// Serve read-only analysis documents over the framed protocol on
-    /// stdin/stdout.
+    /// Serve read-only analysis documents over the framed protocol.
     Inspect,
     /// The private child that publishes one report.
     #[doc(hidden)]
@@ -415,9 +414,9 @@ pub fn help_text() -> String {
 {ENGINE_NAME} - Splot Studio engine
 
 USAGE:
-    {ENGINE_NAME} worker       serve the framed control protocol on stdin/stdout
-    {ENGINE_NAME} preview      serve pictures and playback on stdin/stdout
-    {ENGINE_NAME} inspect      serve read-only OBU inspection on stdin/stdout
+    {ENGINE_NAME} worker       serve the framed control protocol to Splot Studio
+    {ENGINE_NAME} preview      serve pictures and playback to Splot Studio
+    {ENGINE_NAME} inspect      serve read-only OBU inspection to Splot Studio
     {ENGINE_NAME} analyze <source> [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} analyze <source> --statistics [--first N] [--frames N] [--filter JSON]
                        [--costs] [--hit N] [--json] [--report FILE] [--cancel-stdin]
@@ -466,8 +465,9 @@ around each JSON value when necessary. Supply each option key once.
 FFmpeg is looked for beside this executable and in its ffmpeg/ directory; with
 {SYSTEM_OPT_IN}=1 set, also on PATH.
 
-'worker' reads length-prefixed JSON commands until end of input; stdout carries
-protocol frames only, diagnostics go to stderr. It runs one job, and with live
+'worker' reads length-prefixed JSON commands from stdin until end of input. Its
+replies go into shared memory that the parent process makes; stdout only wakes
+the parent, diagnostics go to stderr. It runs one job, and with live
 pictures asked for, also decodes what the job has written (8-bit RGB, at most
 1280x720, about four a second).
 

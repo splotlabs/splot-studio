@@ -26,6 +26,7 @@ use studio_domain::options::OptionValue;
 use studio_domain::protocol::{Command, Envelope, Event, read_message, write_message};
 use studio_domain::settings::OutputKind;
 use studio_engine::{job, source};
+use studio_ipc::Memory;
 
 const FRAMES: usize = 6;
 const BITRATE: u32 = 32;
@@ -400,16 +401,19 @@ fn worker_death_during_first_pass_cannot_publish_an_artifact() -> TestResult {
     let input = dir.path().join("source.y4m");
     Clip::new(160, 96, "420", 400).write(&input)?;
     let artifact = dir.path().join("statistics.pass");
-    let mut child = Process::new(env!("CARGO_BIN_EXE_splot-studio-engine"))
+    let memory = Memory::create()?;
+    let mut child = memory
+        .share_with(&mut Process::new(env!("CARGO_BIN_EXE_splot-studio-engine")))
         .arg("worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let ready = (|| -> TestResult {
-        let mut stdout = child
+        let stdout = child
             .stdout
             .take()
             .ok_or("The worker has no output pipe.")?;
+        let mut stdout = memory.receiver(stdout);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(Some(reply)) = read_message::<Event>(&mut stdout) {

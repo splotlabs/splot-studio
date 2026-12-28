@@ -41,6 +41,7 @@ use studio_domain::protocol::{
     BuildIdentity, Capabilities, Command, Envelope, Event, read_event, write_command, write_message,
 };
 use studio_domain::settings::OutputKind;
+use studio_ipc::Memory;
 
 use self::common::{TestResult, run_job, spec};
 
@@ -71,8 +72,11 @@ type MeasureResult = (u64, Vec<MetricRow>, MetricEnd, Option<VmafRuntimeIdentity
 
 impl InspectProcess {
     fn spawn(models_dir_override: Option<&Path>) -> Result<Self, Box<dyn Error>> {
+        let memory = Memory::create()?;
         let mut cmd = Process::new(ENGINE);
-        cmd.arg("inspect")
+        memory
+            .share_with(&mut cmd)
+            .arg("inspect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -83,7 +87,7 @@ impl InspectProcess {
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or("missing stdin")?;
-        let mut stdout = child.stdout.take().ok_or("missing stdout")?;
+        let mut stdout = memory.receiver(child.stdout.take().ok_or("missing stdout")?);
         let (tx, events) = mpsc::channel();
         let reader = thread::spawn(move || {
             loop {

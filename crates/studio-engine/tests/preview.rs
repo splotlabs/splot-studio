@@ -41,6 +41,7 @@ use studio_domain::settings::OutputKind;
 use studio_engine::output::PacketSink;
 use studio_engine::picture::{self, Frame};
 use studio_engine::source::{self, Selection};
+use studio_ipc::{Memory, Receiver};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
@@ -56,7 +57,7 @@ const NATIVE: PictureView = PictureView::Native { x: 0, y: 0 };
 struct Preview {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: Receiver<ChildStdout>,
 }
 
 /// One answer: the event and, for a picture, its pixels.
@@ -72,7 +73,9 @@ impl Preview {
     }
 
     fn spawn_in(system_ffmpeg: bool, cache: Option<&Path>) -> Fallible<Self> {
+        let memory = Memory::create()?;
         let mut command = Process::new(BIN);
+        memory.share_with(&mut command);
         if let Some(dir) = cache {
             command.env(studio_domain::analysis::FILMSTRIP_DIR_VAR, dir);
         }
@@ -86,7 +89,7 @@ impl Preview {
         }
         let mut child = command.spawn()?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stdout = memory.receiver(child.stdout.take().ok_or("no stdout")?);
         Ok(Self {
             child,
             stdin,

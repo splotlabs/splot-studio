@@ -4636,6 +4636,7 @@ dependencies = [
  "serde_json",
  "slint",
  "studio-domain",
+ "studio-ipc",
  "studio-ui",
  "thiserror 2.0.21",
  "ureq",
@@ -4669,9 +4670,18 @@ dependencies = [
  "splot-recon",
  "splot-validate",
  "studio-domain",
+ "studio-ipc",
  "tempfile",
  "thiserror 2.0.21",
  "winapi-util",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "studio-ipc"
+version = "0.2.0"
+dependencies = [
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
