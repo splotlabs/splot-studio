@@ -768,7 +768,8 @@ export component AnalyzeView inherits Rectangle {
     property <bool> short-viewport: root.window-height < 640px;
     property <bool> compact-header: root.width < 720px;
     property <bool> compact-inspect: root.width < (Analysis.navigator-open && Analysis.inspector-open ? 950px : 680px);
-    property <bool> compact-bitstream: root.width < 760px;
+    // Below this width, the wide text of some systems does not fit side by side.
+    property <bool> compact-bitstream: root.width < 780px;
     property <bool> dock-available: Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
     property <bool> compact-dock-tab: root.compact-inspect && root.short-viewport && root.dock-available;
     property <int> dock-max: root.window-height >= 720px
