@@ -144,12 +144,17 @@ fn mode(event: TraceEvent) -> Result<TraceIntraMode, Box<dyn Error>> {
 
 #[test]
 fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResult {
-    use TraceIntraMode::{D67, Dc, SmoothVertical, Vertical};
+    use TraceIntraMode::{D67, SmoothVertical, Vertical};
     for (tag, same, changed, expected) in [
-        ("420", rect(0, 32, 32, 32), rect(0, 0, 32, 32), [D67, Dc]),
+        (
+            "420",
+            rect(0, 32, 32, 32),
+            rect(32, 0, 32, 32),
+            [Vertical, D67],
+        ),
         (
             "420p10",
-            rect(24, 0, 8, 8),
+            rect(24, 8, 8, 8),
             rect(24, 16, 8, 16),
             [Vertical, SmoothVertical],
         ),

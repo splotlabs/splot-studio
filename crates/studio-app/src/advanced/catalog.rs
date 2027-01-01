@@ -134,9 +134,9 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("transform", &[
         "cctx", "cctx_candidates", "chroma_dct_only", "chroma_lambda_pct", "full_trials",
         "inter_ddt", "inter_ist_trials", "inter_tx_split", "intra_ist_mode_trials", "intra_ist_trials",
-        "lambda_pct", "parity_hiding", "rdoq", "rdoq_every_type", "reduced_tx_part_set", "reduced_tx_set", "tcq",
-        "tcq_search_trellis", "tcq_type_trellis", "tx_eob_skip", "tx_partition_search",
-        "tx_type_depth", "tx_type_model_keep",
+        "lambda_pct", "parity_hiding", "qm_rdo_alpha", "qm_tuning", "rdoq", "rdoq_every_type",
+        "reduced_tx_part_set", "reduced_tx_set", "tcq", "tcq_search_trellis", "tcq_type_trellis",
+        "tx_eob_skip", "tx_partition_search", "tx_type_depth", "tx_type_model_keep",
     ]),
     ("inter", &[
         "bawp", "bawp_search", "cdf_avg_across_tiles", "cdf_carry", "cdf_update_tile",
@@ -173,7 +173,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("gop", &[
         "bitrate_mini_gop_size", "delta_q_res", "key_qindex_boost", "lookahead_frames",
-        "mini_gop_size", "reference_layers", "segmentation", "tf_frames", "tf_strength",
+        "mini_gop_size", "psnr_aq", "reference_layers", "segmentation", "tf_frames", "tf_strength",
         "tpl_delta_q", "tpl_pyramid", "u_delta_q", "v_delta_q", "xpsnr_aq", "y_dc_delta_q",
     ]),
     ("mode_decision", &[
@@ -218,6 +218,9 @@ fn preset_title(key: &str) -> String {
         "fast_partition" => return "Fast partition search".to_owned(),
         "tpl_pyramid" => return "Adaptive mini-GOP and TPL pyramid".to_owned(),
         "rdoq" => return "Rate-distortion optimized quantization".to_owned(),
+        "psnr_aq" => return "PSNR adaptive quantization".to_owned(),
+        "qm_tuning" => return "Quantization matrix tuning".to_owned(),
+        "qm_rdo_alpha" => return "Quantization matrix RDO alpha".to_owned(),
         "xpsnr_aq" => return "XPSNR adaptive quantization".to_owned(),
         _ => {}
     }

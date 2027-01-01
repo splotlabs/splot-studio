@@ -367,6 +367,24 @@ fn a_partial_trace_has_no_decision_after_its_stop() -> TestResult {
     Ok(())
 }
 
+fn expected_frame_five_attempts(depth: u8) -> &'static [(u32, u64, bool)] {
+    if depth == 8 {
+        &[
+            (174, 2408, false),
+            (198, 328, false),
+            (185, 1416, false),
+            (188, 960, true),
+        ]
+    } else {
+        &[
+            (219, 2672, false),
+            (246, 360, false),
+            (232, 1528, false),
+            (236, 912, true),
+        ]
+    }
+}
+
 #[test]
 fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestResult {
     use studio_domain::trace::difference::Change;
@@ -388,11 +406,7 @@ fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestR
         let TracePage::Codings { total, rows, .. } = decisions.history(5, 0, 8, &|| false)? else {
             return Err("Missing frame 5.".into());
         };
-        let expected: &[(u32, u64, bool)] = if depth == 8 {
-            &[(177, 2288, false), (191, 1704, false), (196, 520, true)]
-        } else {
-            &[(235, 1696, false), (251, 304, true)]
-        };
+        let expected = expected_frame_five_attempts(depth);
         assert_eq!(total, expected.len() as u64);
         assert_eq!(
             rows.iter()

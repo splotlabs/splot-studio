@@ -596,6 +596,14 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
             .starts_with("Replaced. The coding took more bits than allowed.")
     );
     assert!(value(&replaced, "Events").contains("The capture stopped in this coding."));
+    let mut undershot = coding(1, TraceFrameOutcome::Recoded);
+    undershot.frame.bits = 96;
+    undershot.frame.buffer_room_bits = Some(309);
+    let undershot_facts = text::coding_facts(&undershot, false);
+    assert!(
+        value(&undershot_facts, "Outcome")
+            .starts_with("Replaced. The coding took less than half the allowed bits")
+    );
 
     // A partial trace says so, and its last coding is where it stopped.
     let partial = summary(TraceStatus::Partial(TraceStop::Budget));

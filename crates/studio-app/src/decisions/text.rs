@@ -423,7 +423,18 @@ pub fn coding_facts(coding: &TraceCoding, stopped: bool) -> Vec<Fact> {
         ),
     ];
     let outcome = match frame.outcome {
-        TraceFrameOutcome::Recoded => "Replaced. The coding took more bits than allowed. The encoder coded the frame again at a coarser quantizer. This coding is not in the output, and its blocks are not recorded.".to_owned(),
+        TraceFrameOutcome::Recoded => {
+            if frame
+                .buffer_room_bits
+                .is_some_and(|room| frame.bits <= room)
+            {
+                "Replaced. The coding took less than half the allowed bits after an earlier overshoot. The encoder coded the frame again at a finer quantizer. This coding is not in the output, and its blocks are not recorded."
+                    .to_owned()
+            } else {
+                "Replaced. The coding took more bits than allowed. The encoder coded the frame again at a coarser quantizer. This coding is not in the output, and its blocks are not recorded."
+                    .to_owned()
+            }
+        }
         TraceFrameOutcome::Committed {
             frame_type: kind,
             packet,

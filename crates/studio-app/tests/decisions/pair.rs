@@ -109,9 +109,9 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
         .inspect_pair(id, streams.clone(), Cursor::default());
     rig.settle("both verified runs", ready);
     let (event, winners, rate, pruned) = if depth == 8 {
-        (100, [893, 892], "−59125", 461)
+        (181, [924, 909], "−137564", 451)
     } else {
-        (39, [1541, 1307], "−536", 237)
+        (159, [1565, 1365], "−113845", 1093)
     };
     // The first event is the frame. The next one is its superblock.
     rig.global().invoke_select(2, event - 2);
@@ -148,7 +148,7 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     follow_outputs(rig, &streams, &report);
     rejected_output(rig, &streams, &report);
     compare_outputs(rig, &streams, &report);
-    let unmatched = if depth == 8 { 447 } else { 82 };
+    let unmatched = if depth == 8 { 438 } else { 273 };
     rig.global().invoke_select(2, unmatched - 2);
     rig.settle("trial without a counterpart", ready);
     let unknown = rig.global().get_explanation();
@@ -527,9 +527,9 @@ fn recodes(rig: &mut Rig, depth: u8) {
         .map(|c| i32::try_from(c.index).unwrap_or_else(|_| unreachable!()))
         .collect();
     let expected: &[_] = if depth == 8 {
-        &[(177, 2288), (191, 1704), (196, 520)]
+        &[(174, 2408), (198, 328), (185, 1416), (188, 960)]
     } else {
-        &[(235, 1696), (251, 304)]
+        &[(219, 2672), (246, 360), (232, 1528), (236, 912)]
     };
     assert_eq!(attempts.len(), expected.len());
     for (index, coding) in attempts.into_iter().enumerate() {

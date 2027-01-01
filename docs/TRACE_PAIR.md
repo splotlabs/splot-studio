@@ -91,8 +91,7 @@ clock, reader and output frame count must agree. Pairing requires
 two complete captures with overlapping frame and luma regions. Resized
 encodes lack a direct mapping to source samples and are excluded. Both runs
 must use the current engine and codec. Cost schema 1 records estimated rates
-in units of 1/256 bit and a Q16 multiplier. Distortion can include a luma
-energy penalty.
+in units of 1/256 bit and a Q16 multiplier.
 
 Use the returned pair ID and side with `TracePairRead`. Browse a single side
 with an existing trace query. For a match, specify a local event index, a
@@ -151,8 +150,8 @@ to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect
-process reads two IVF encodes. With Splot v0.19.0
-(`782ef4c420043f7c8f61bef76f7e84216a4be991`), use preset 9 and the
+process reads two IVF encodes. With Splot v0.20.0
+(`59dcd77f9f62b572ad14fd2cab1deb20aaf3f98b`), use preset 9 and the
 [still frame settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-still.json).
 These settings make the search compare and record several candidates.
 Only CRF changes from 22 to 44. Capture every kind on frame 0, with a
@@ -176,25 +175,25 @@ events for this revision. They are never keys across runs.
 
 | Depth | Luma region | CRF 22 → 44 | Expected decision |
 | --- | --- | --- | --- |
-| 8 | (0, 0) 32×32 | 893 → 892 | D67 → DC |
-| 8 | (0, 32) 32×32 | 896 → 895 | Same candidate |
-| 10 | (24, 16) 8×16 | 1553 → 1317 | Vertical → smooth vertical |
-| 10 | (24, 0) 8×8 | 1545 → 1305 | Same candidate |
-| 10 | (56, 0) 8×16 | 1572 and 1573 → 1329 | 8×8 at y = 0 and y = 8 → 8×16 |
+| 8 | (32, 0) 32×32 | 924 → 909 | Vertical → D67 |
+| 8 | (0, 32) 32×32 | 926 → 911 | Same candidate |
+| 10 | (24, 16) 8×16 | 1566 → 1366 | Vertical → smooth vertical |
+| 10 | (24, 8) 8×8 | 1559 → 1361 | Same candidate |
+| 10 | (56, 0) 8×16 | 1575 and 1576 → 1378 | 8×8 at y = 0 and y = 8 → 8×16 |
 
 The individual traces also give these luma deadzone observations.
 The D67 trial changes from selected to rejected. The columns give the
-differences from CRF 22 to CRF 44. Both energy penalties are zero.
+differences from CRF 22 to CRF 44.
 
 | Depth | Region | Events | Rate | Distortion | Lambda Q16 | Total Q24 | Measured frame bits |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 8 | (8, 16) 8×8 | 100 → 101 | −59125 | +39649 | +50573325 | +1618350797484 | −22720 |
-| 10 | (0, 8) 8×8 | 39 → 40 | −536 | +19887 | +809173197 | +2872532012665 | −7344 |
+| 8 | (32, 8) 16×8 | 181 → 182 | −137564 | +115211 | +50702969 | +3435212125727 | −22616 |
+| 10 | (16, 24) 16×8 | 159 → 142 | −113845 | +1159759 | +821859802 | +35833461865172 | −7552 |
 
-Both searches reject D67 at (16, 0) 16×16 for 8-bit input (52 → 51)
-and vertical prediction at (0, 8) 16×8 for 10-bit input (35 → 36).
-For a vertical partition of the 16×16 node at (0, 48) in 8-bit (461 → 455)
-and the 16×32 node at (16, 0) in 10-bit (237 → 197), the first search stops at
+Both searches reject D157 prediction at (0, 0) 32×16 for 8-bit input (15 → 15)
+and vertical prediction at (0, 0) 64×32 for 10-bit input (7 → 7).
+For a vertical partition of the 16×16 node at (16, 32) in 8-bit (451 → 446)
+and the 16×32 node at (48, 32) in 10-bit (1093 → 1031), the first search stops at
 the bound. The second skips the shape because of early exit.
 
 The `clip` generator in `crates/studio-engine/src/inspect/trace/tests.rs`
@@ -207,8 +206,8 @@ capture. Only the last attempt has output bytes.
 
 | Depth | Source SHA-256 | Quantizer index and measured bits in attempt order |
 | --- | --- | --- |
-| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (177, 2288), (191, 1704), (196, 520) |
-| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (235, 1696), (251, 304) |
+| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (174, 2408), (198, 328), (185, 1416), (188, 960) |
+| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (219, 2672), (246, 360), (232, 1528), (236, 912) |
 
 The single-trace tests also check committed nodes against decoded
 blocks and compare traced and untraced output bytes.
