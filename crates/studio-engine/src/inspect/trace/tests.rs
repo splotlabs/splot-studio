@@ -998,13 +998,18 @@ fn a_replaced_coding_is_a_frame_event_without_blocks() -> TestResult {
                 (false, 1, 0)
             );
             assert_eq!(frame.attempt as usize, attempt);
-            // The measured size was over the room of the buffer model, and
-            // the next coding has a coarser quantizer.
+            // The measured size exceeded the buffer room, or fell below half
+            // of it after a larger attempt; the next coding adjusts qindex.
             let room = frame
                 .buffer_room_bits
                 .ok_or("A replaced coding has no buffer room.")?;
-            assert!(frame.bits > room, "{frame:?}");
-            assert!(codings[attempt + 1].1.qindex > frame.qindex);
+            let is_larger = frame.bits > room;
+            assert!(
+                is_larger || (attempt > 0 && frame.bits < room / 2),
+                "{frame:?}"
+            );
+            assert_ne!(codings[attempt + 1].1.qindex, frame.qindex);
+            assert_eq!(codings[attempt + 1].1.qindex > frame.qindex, is_larger);
         }
         assert_eq!(last.1.attempt as usize, earlier.len());
     }

@@ -15,27 +15,27 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
     for (tag, mode_a, mode_b, rate, distortion, total, lambda, bits, prune, unchanged) in [
         (
             "420",
-            100,
-            101,
-            59_125,
-            39_649,
-            1_618_350_797_484,
-            50_573_325,
-            22_720,
-            (461, 455),
-            (52, 51),
+            181,
+            182,
+            137_564,
+            115_211,
+            3_435_212_125_727,
+            50_702_969,
+            22_616,
+            (451, 446),
+            (15, 15),
         ),
         (
             "420p10",
-            39,
-            40,
-            536,
-            19_887,
-            2_872_532_012_665,
-            809_173_197,
-            7344,
-            (237, 197),
-            (35, 36),
+            159,
+            142,
+            113_845,
+            1_159_759,
+            35_833_461_865_172,
+            821_859_802,
+            7552,
+            (1093, 1031),
+            (7, 7),
         ),
     ] {
         let dir = tempfile::tempdir()?;
@@ -52,11 +52,10 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
             matches!(hit.row.event,TraceEvent::Mode(m) if m.stage==TraceStage::Deadzone && m.planes==[true,false,false]
             && matches!(m.candidate.prediction,TracePrediction::Intra(intra) if intra.y_mode == TraceIntraMode::D67))
         );
-        assert_eq!(page.psy_rd, [Some(0); 2]);
         let winners = if tag == "420" {
-            [Some(893), Some(892)]
+            [Some(924), Some(909)]
         } else {
-            [Some(1541), Some(1307)]
+            [Some(1565), Some(1365)]
         };
         assert_eq!(hit.leaves.map(|leaf| leaf.map(|r| r.index)), winners);
         for row in hit.leaves.into_iter().flatten() {

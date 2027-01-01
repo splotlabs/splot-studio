@@ -1422,7 +1422,7 @@ fn populate_common_settings(window: &studio_app::AppWindow, long: bool) {
     common.set_settings(slint::ModelRc::new(slint::VecModel::from(vec![
         mode,
         bitrate,
-        row(rate, "Optimize for", &["PSNR", "SSIM", "Visual"], "PSNR"),
+        row(rate, "Optimize for", &["XPSNR", "PSNR"], "XPSNR"),
         keyint,
         size,
         grain,

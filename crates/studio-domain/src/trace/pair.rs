@@ -190,8 +190,6 @@ pub struct MatchPage {
     pub other: Option<TraceCoding>,
     /// Measured changes from this committed coding to the other.
     pub allocation: Option<Allocation>,
-    /// Effective luma energy percentages, selected side first. Absent if uncertain.
-    pub psy_rd: [Option<u8>; 2],
     /// Other modes at this node excluded for a different stage or plane set.
     pub incompatible_modes: u64,
     /// Interpretation of the complete set of matches.

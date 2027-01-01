@@ -555,7 +555,7 @@ mod tests {
             descriptor(
                 "tune",
                 Shape::Choice {
-                    values: vec!["ssim".into(), "vq".into()],
+                    values: vec!["xpsnr".into(), "psnr".into()],
                 },
             ),
             descriptor("preset.offset", Shape::Integer { min: -7, max: 7 }),
@@ -699,7 +699,7 @@ mod tests {
         current.values.insert("crop".into(), Value::Integer(4));
         current
             .values
-            .insert("tune".into(), Value::Choice("vq".into()));
+            .insert("tune".into(), Value::Choice("psnr".into()));
         let result = preview_import(&path, &identity(), &current, &descriptors)?;
         assert_eq!(result.request.values.get("crop"), Some(&Value::Integer(4)));
         for (key, value) in &saved.values {
@@ -707,7 +707,7 @@ mod tests {
         }
         assert!(result.changes.contains(&PresetChange {
             key: "tune".into(),
-            before: Some(Value::Choice("vq".into())),
+            before: Some(Value::Choice("psnr".into())),
             after: None,
         }));
         assert!(result.changes.contains(&PresetChange {
@@ -717,7 +717,7 @@ mod tests {
         }));
         assert_eq!(
             current.values.get("tune"),
-            Some(&Value::Choice("vq".into()))
+            Some(&Value::Choice("psnr".into()))
         );
         Ok(())
     }

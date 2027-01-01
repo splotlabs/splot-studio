@@ -324,7 +324,6 @@ impl Decisions {
             selected,
             allocation: None,
             incompatible_modes: 0,
-            psy_rd: [self.psy_rd, other.psy_rd],
             other: None,
             correspondence: Correspondence::NotCaptured,
             total: 0,
@@ -372,8 +371,7 @@ impl Decisions {
                 let searches = search
                     .zip(other.search(&candidate, target.index)?)
                     .map(|(x, y)| [x, y]);
-                let difference =
-                    Difference::between(&selected.event, &candidate.event, searches, page.psy_rd);
+                let difference = Difference::between(&selected.event, &candidate.event, searches);
                 page.matches.push(Match {
                     row: candidate,
                     overlap,

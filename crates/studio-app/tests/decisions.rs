@@ -768,11 +768,9 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     for depth in [8, 10] {
         let mut rig = Rig::open(&platform, &window, &scratch, engine());
         pair::paired_decisions(&mut rig, &scratch, depth);
-        for rate in [false, true] {
-            let mut other = Rig::open(&platform, &window, &scratch, engine());
-            pair::attempts(&mut other, &scratch, depth, rate);
-            let _ = other.session.shutdown();
-        }
+        let mut other = Rig::open(&platform, &window, &scratch, engine());
+        pair::attempts(&mut other, &scratch, depth);
+        let _ = other.session.shutdown();
         let _ = rig.session.shutdown();
     }
 }

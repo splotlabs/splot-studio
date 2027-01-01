@@ -92,7 +92,6 @@ pub struct Decisions {
     /// What the sidecar holds.
     pub summary: TraceSummary,
     records: Records,
-    psy_rd: Option<u8>,
     units: BTreeMap<u64, FileRange>,
 }
 
@@ -123,13 +122,11 @@ impl Decisions {
     pub(super) const fn new(
         summary: TraceSummary,
         records: Records,
-        psy_rd: Option<u8>,
         units: BTreeMap<u64, FileRange>,
     ) -> Self {
         Self {
             summary,
             records,
-            psy_rd,
             units,
         }
     }
