@@ -256,14 +256,14 @@ fn execute(
              chapters it leaves out",
         ));
     }
-    let (config, policy) = prepare_job(job, &source)?;
+    let (mut config, policy) = prepare_job(job, &source)?;
     output::check_destination(&destination, &source.id)?;
     match job.purpose {
         JobPurpose::FirstPass => pass::generate(
             job,
             &mut source,
             &destination,
-            &config,
+            &mut config,
             policy,
             control,
             report,
@@ -294,7 +294,7 @@ fn execute_encode(
     mut source: Source,
     destination: &Path,
     mut config: Config,
-    policy: Vec<Event>,
+    mut policy: Vec<Event>,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
 ) -> Result<JobReport, Stop> {
@@ -307,7 +307,7 @@ fn execute_encode(
     }
     source.start(cancel)?;
     // The scan of a decoded source counts the frames.
-    config.frame_count_hint = source.frame_count();
+    refresh_frame_count_hint(&source, job, &mut config, &mut policy)?;
     let verified = pass::load(job, &mut source, &config, &policy, cancel)?;
     let verified_identity = verified.map(|artifact| {
         config.first_pass = artifact.bits;
@@ -591,6 +591,21 @@ fn report_policy(
     } else {
         Err(Stop::Cancelled)
     }
+}
+
+fn refresh_frame_count_hint(
+    source: &Source,
+    job: &JobSpec,
+    config: &mut Config,
+    policy: &mut Vec<Event>,
+) -> Result<(), Stop> {
+    let scanned = source.frame_count();
+    if scanned != config.frame_count_hint {
+        config.frame_count_hint = scanned;
+        *policy =
+            options::policy_events(config, &source.facts, &job.settings).map_err(invalid_policy)?;
+    }
+    Ok(())
 }
 
 fn prepare_job(job: &JobSpec, source: &Source) -> Result<(Config, Vec<Event>), Stop> {
