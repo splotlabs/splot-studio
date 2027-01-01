@@ -10,18 +10,17 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::Path;
 use std::process::Command;
 
-use common::{Clip, TestResult, leftovers, make, run_announced, run_job, spec};
+use common::{Clip, TestResult, leftovers, run_announced, spec};
 use splot_encode::ivf::IvfWriter;
 use splot_encode::{
     BitDepth, Config, ContentClass, Encoder, Preset, RateControlMode, SourceFrame, ThreadCount,
     TileLayout, Tune,
 };
-use studio_domain::job::{FailureCode, JobPurpose, JobSpec, WirePath};
+use studio_domain::job::{FailureCode, JobSpec, WirePath};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::Event;
 use studio_domain::settings::OutputKind;
-use studio_domain::trace::{MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TraceOutcome, TraceRequest};
-use studio_engine::{job, source, trace::Sidecar};
+use studio_engine::{job, source};
 
 const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 
@@ -448,96 +447,5 @@ fn invalid_options_and_stale_identity_fail_before_output_creation() -> TestResul
             [] as [std::path::PathBuf; 0]
         );
     }
-    Ok(())
-}
-
-#[test]
-fn scanned_source_refreshes_frame_count_hint_in_policy_and_trace() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let input = dir.path().join("clip.mp4");
-    make(
-        &Clip::new(64, 32, "420", 4),
-        dir.path(),
-        &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
-        &input,
-    )?;
-    let opened = source::open(&input, source::Selection::default()).map_err(|e| e.to_string())?;
-    assert_eq!(opened.facts.frame_count, None);
-
-    let hint_in = |events: &[Event]| -> Option<OptionValue> {
-        events.iter().find_map(|event| match event {
-            Event::JobPolicy { values, .. } => values
-                .iter()
-                .find(|opt| opt.key == "frame_count_hint")
-                .map(|opt| opt.value.clone()),
-            _ => None,
-        })
-    };
-
-    let output = dir.path().join("out.ivf");
-    let mut traced = spec(&input, &output, OutputKind::Ivf);
-    traced.identity = Some(job::options_identity());
-    traced
-        .settings
-        .values
-        .insert("preset.rdoq".into(), OptionValue::Bool(false));
-    traced.trace = Some(Box::new(TraceRequest {
-        max_events: MAX_TRACE_EVENTS,
-        max_bytes: MAX_TRACE_BYTES,
-        ..TraceRequest::default()
-    }));
-    let (events, end) = run_job(traced, |_, _| {});
-    let Event::Completed { report } = end else {
-        return Err(format!("expected completed encode: {end:?}").into());
-    };
-    assert_eq!(hint_in(&events), Some(OptionValue::Integer(4)));
-    let Some(TraceOutcome::Written { summary }) = report.trace else {
-        return Err("expected written trace".into());
-    };
-    let sidecar = Sidecar::open(&summary.sidecar.to_path_buf()?, &|| false)
-        .map_err(|err| format!("{err:?}"))?;
-    let trace_hint = sidecar
-        .manifest()
-        .effective
-        .iter()
-        .find(|opt| opt.key == "frame_count_hint")
-        .map(|opt| (&opt.value, &opt.origin));
-    assert_eq!(
-        trace_hint,
-        Some((
-            &OptionValue::Integer(4),
-            &OptionValue::Choice("source".into()),
-        ))
-    );
-
-    let pass_path = dir.path().join("first.pass");
-    let mut first = spec(&input, &pass_path, OutputKind::Ivf);
-    first.purpose = JobPurpose::FirstPass;
-    first.identity = Some(job::options_identity());
-    first.settings.values.insert(
-        "rate_control".into(),
-        serde_json::from_str(r#"{"mode":"vbr","bitrate_kbps":32}"#)?,
-    );
-    let (first_events, first_end) = run_job(first.clone(), |_, _| {});
-    let Event::Completed {
-        report: first_report,
-    } = first_end
-    else {
-        return Err(format!("expected completed first pass: {first_end:?}").into());
-    };
-    assert_eq!(hint_in(&first_events), Some(OptionValue::Integer(4)));
-
-    let final_out = dir.path().join("final.ivf");
-    let mut second = first;
-    second.purpose = JobPurpose::Encode;
-    second.destination = WirePath::from_path(&final_out);
-    second.pass_artifact = Some(WirePath::from_path(&pass_path));
-    second.pass_digest = first_report.pass_digest;
-    let (second_events, second_end, _) = run_announced(second, |_, _| {});
-    assert!(
-        matches!(second_end, Event::Completed { .. }),
-        "{second_end:?}"
-    );
-    assert_eq!(hint_in(&second_events), Some(OptionValue::Integer(4)));
     Ok(())
 }

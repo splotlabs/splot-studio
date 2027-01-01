@@ -22,8 +22,8 @@ pub(super) fn generate(
     job: &JobSpec,
     source: &mut Source,
     destination: &Path,
-    config: &mut Config,
-    mut policy: Vec<Event>,
+    config: &Config,
+    policy: Vec<Event>,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
 ) -> Result<JobReport, Stop> {
@@ -32,7 +32,7 @@ pub(super) fn generate(
     report(Event::Stage {
         stage: Stage::Checking,
     });
-    let source_identity = source.pass_identity(cancel)?;
+    let header = header(job, source, &policy, cancel)?;
     source.start(cancel)?;
     if source.facts.reader == SourceReader::Ffmpeg
         && source
@@ -41,8 +41,6 @@ pub(super) fn generate(
     {
         return Err(limit());
     }
-    super::refresh_frame_count_hint(source, job, config, &mut policy)?;
-    let header = header_for(job, source_identity, &policy);
     report_policy(policy, control, report)?;
     let (frames, bits) = analyze(source, config, control, report)?;
     if source.pass_identity(cancel)? != header.source {
@@ -221,12 +219,8 @@ fn header(
     policy: &[Event],
     cancel: &AtomicBool,
 ) -> Result<Header, Stop> {
-    Ok(header_for(job, source.pass_identity(cancel)?, policy))
-}
-
-fn header_for(job: &JobSpec, source: crate::artifact::SourceIdentity, policy: &[Event]) -> Header {
-    Header {
-        source,
+    Ok(Header {
+        source: source.pass_identity(cancel)?,
         identity: options_identity(),
         settings: job.settings.clone(),
         policy: policy
@@ -238,7 +232,7 @@ fn header_for(job: &JobSpec, source: crate::artifact::SourceIdentity, policy: &[
             .flatten()
             .cloned()
             .collect(),
-    }
+    })
 }
 
 fn require_vbr(config: &Config) -> Result<(), Stop> {

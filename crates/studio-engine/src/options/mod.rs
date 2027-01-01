@@ -152,27 +152,6 @@ pub(crate) fn job_policy(
     settings: &OptionRequest,
 ) -> Result<(Config, Vec<Event>), FieldError> {
     let (config, resolved) = prepare(config, settings)?;
-    let events = encode_policy_events(&config, &resolved, source, settings)?;
-    Ok((config, events))
-}
-
-pub(crate) fn policy_events(
-    config: &Config,
-    source: &SourceFacts,
-    settings: &OptionRequest,
-) -> Result<Vec<Event>, FieldError> {
-    let resolved = config
-        .resolve()
-        .map_err(|error| config::error(config, &error))?;
-    encode_policy_events(config, &resolved, source, settings)
-}
-
-fn encode_policy_events(
-    config: &Config,
-    resolved: &ResolvedConfig,
-    source: &SourceFacts,
-    settings: &OptionRequest,
-) -> Result<Vec<Event>, FieldError> {
     let schema = OPTIONS_SCHEMA_VERSION;
     let (total, _) = page(schema, 0, 1)?;
     let mut first = 0;
@@ -181,7 +160,7 @@ fn encode_policy_events(
         let mut count = (total - first).min(MAX_OPTIONS_PAGE_ITEMS);
         loop {
             let (_, range) = page(schema, first, count)?;
-            let values = effective(config, resolved, source, settings, range);
+            let values = effective(&config, &resolved, source, settings, range);
             let field = values
                 .first()
                 .map_or_else(|| "policy".into(), |value| value.key.clone());
@@ -207,7 +186,7 @@ fn encode_policy_events(
             count /= 2;
         }
     }
-    Ok(events)
+    Ok((config, events))
 }
 
 fn effective(
